@@ -43,9 +43,9 @@ URL="https://github.com/tus/tusd/releases/latest/download/${ASSET}.${EXT}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 echo "fetch_tusd: downloading latest tusd ($ASSET)..." >&2
-curl -fsSL "$URL" -o "$TMP/$ASSET.$EXT"
+curl --retry 3 -fsSL "$URL" -o "$TMP/$ASSET.$EXT"
 
-EXPECTED="$(curl -fsSL "$URL.sha256" | cut -d' ' -f1)"
+EXPECTED="$(curl --retry 3 -fsSL "$URL.sha256" | cut -d' ' -f1)"
 if command -v sha256sum >/dev/null 2>&1; then
     ACTUAL="$(sha256sum "$TMP/$ASSET.$EXT" | cut -d' ' -f1)"
 else
