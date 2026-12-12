@@ -8,6 +8,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin
 
 from resumable_upload.client import _protocol
+from resumable_upload.client._mixin_base import drain_http_error
 from resumable_upload.client.concatenation import ConcatenationMixin
 from resumable_upload.client.parallel import ParallelUploadMixin
 from resumable_upload.client.protocol import ProtocolMixin
@@ -347,10 +348,12 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
             with self._open("DELETE", upload_url, headers):
                 pass
         except (HTTPError, URLError) as e:
+            content = drain_http_error(e)
             if isinstance(e, HTTPError) and e.code == 404:
                 return  # Upload already deleted
             raise TusCommunicationError(
                 f"Failed to delete upload: {str(e)}",
+                response_content=content,
             ) from e
 
     def _create_upload(
@@ -406,6 +409,7 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
         except (HTTPError, URLError) as e:
             raise TusCommunicationError(
                 f"Failed to create upload: {str(e)}",
+                response_content=drain_http_error(e),
             ) from e
 
     def get_file_size(self, file_source: str | IO) -> int:

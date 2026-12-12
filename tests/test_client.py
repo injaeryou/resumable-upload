@@ -578,3 +578,84 @@ class TestTusClient:
         assert second != first
         fingerprint = client.fingerprinter.get_fingerprint(test_file)
         assert client.url_storage.get_url(fingerprint) == second
+
+
+class TestErrorResponseIsDrained:
+    """A wrapped urllib HTTPError hands its body to response_content and is closed.
+
+    urllib keeps an error response (and its socket) open until garbage
+    collection; the client wraps it in TusCommunicationError, so it reads the
+    body into response_content and closes the response then.
+    """
+
+    @pytest.fixture
+    def base_url(self, tmp_path):
+        storage = SQLiteStorage(db_path=str(tmp_path / "t.db"), upload_dir=str(tmp_path / "up"))
+
+        class Handler(TusHTTPRequestHandler):
+            pass
+
+        Handler.tus_server = TusServer(storage=storage, base_path="/files")
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        Thread(target=server.serve_forever, daemon=True).start()
+        yield f"http://127.0.0.1:{server.server_address[1]}/files"
+        server.shutdown()
+        server.server_close()
+
+    def test_error_body_lands_in_response_content(self, base_url):
+        from resumable_upload.exceptions import TusCommunicationError
+
+        client = TusClient(base_url)
+        with pytest.raises(TusCommunicationError) as ei:
+            client.delete_upload(f"{base_url}/nope")
+        assert ei.value.response_content == b"Invalid upload ID format"
+        assert ei.value.__cause__.fp.closed
+
+    def test_drain_returns_body_and_closes(self):
+        import io
+        from urllib.error import HTTPError
+
+        from resumable_upload.client._mixin_base import drain_http_error
+
+        e = HTTPError("http://x/files/1", 404, "Not Found", {}, io.BytesIO(b"gone"))  # type: ignore[arg-type]
+        assert drain_http_error(e) == b"gone"
+        assert e.fp.closed
+        assert e.code == 404
+
+    def test_drain_transport_error_has_no_body(self):
+        from urllib.error import URLError
+
+        from resumable_upload.client._mixin_base import drain_http_error
+
+        assert drain_http_error(URLError("connection refused")) is None
+
+    def test_drain_unreadable_body_still_closes(self):
+        """A failed body read must not replace the status error the caller raises."""
+        import io
+        from urllib.error import HTTPError
+
+        from resumable_upload.client._mixin_base import drain_http_error
+
+        class Reset(io.BytesIO):
+            def read(self, *args):
+                raise ConnectionResetError("peer reset")
+
+        e = HTTPError("http://x/files/1", 502, "Bad Gateway", {}, Reset())  # type: ignore[arg-type]
+        assert drain_http_error(e) is None
+        assert e.fp.closed
+
+    def test_drain_truncated_body_still_closes(self):
+        """IncompleteRead is an HTTPException, not an OSError: it must not escape either."""
+        import io
+        from http.client import IncompleteRead
+        from urllib.error import HTTPError
+
+        from resumable_upload.client._mixin_base import drain_http_error
+
+        class Short(io.BytesIO):
+            def read(self, *args):
+                raise IncompleteRead(b"par", 10)
+
+        e = HTTPError("http://x/files/1", 500, "Server Error", {}, Short())  # type: ignore[arg-type]
+        assert drain_http_error(e) is None
+        assert e.fp.closed

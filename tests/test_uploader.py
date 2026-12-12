@@ -903,3 +903,96 @@ class TestUploaderConnectionDetails:
             httpd.server_close()
         assert ei.value.status_code == 307
         assert seen == ["/old"]
+
+
+class TestUploaderErrorResponse:
+    """A rejected PATCH hands the server's body to response_content and closes it."""
+
+    def test_rejected_chunk_carries_body(self, tmp_path):
+        from resumable_upload.exceptions import TusUploadFailed
+
+        storage = SQLiteStorage(db_path=str(tmp_path / "t.db"), upload_dir=str(tmp_path / "up"))
+
+        class Handler(TusHTTPRequestHandler):
+            pass
+
+        Handler.tus_server = TusServer(storage=storage, base_path="/files")
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            f = tmp_path / "data.bin"
+            f.write_bytes(b"x" * 4096)
+            client = TusClient(f"http://127.0.0.1:{server.server_address[1]}/files")
+            uploader = client.create_uploader(str(f), chunk_size=1024)
+            storage.delete_upload(uploader.url.rsplit("/", 1)[1])
+            with pytest.raises(TusUploadFailed) as ei:
+                uploader.upload_chunk()
+            uploader.close()
+            assert ei.value.status_code == 404
+            assert ei.value.response_content
+            assert ei.value.__cause__.fp.closed
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+class TestUploaderUrllibErrorResponse:
+    """Through a proxy the uploader goes through urlopen, whose HTTPError holds the socket.
+
+    ``getproxies`` is patched in the uploader module only: the uploader takes
+    its urlopen path while urlopen itself, reading the empty environment,
+    still connects straight to the test server.
+    """
+
+    @pytest.fixture
+    def base_url(self, tmp_path):
+        storage = SQLiteStorage(db_path=str(tmp_path / "t.db"), upload_dir=str(tmp_path / "up"))
+
+        class Handler(TusHTTPRequestHandler):
+            pass
+
+        Handler.tus_server = TusServer(storage=storage, base_path="/files")
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        Thread(target=server.serve_forever, daemon=True).start()
+        yield f"http://127.0.0.1:{server.server_address[1]}/files", storage
+        server.shutdown()
+        server.server_close()
+
+    @pytest.fixture
+    def via_proxy(self, monkeypatch):
+        from resumable_upload.client import uploader as uploader_mod
+
+        for var in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy"):
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setattr(uploader_mod, "getproxies", lambda: {"http": "http://proxy.invalid"})
+        monkeypatch.setattr(uploader_mod, "proxy_bypass", lambda host: False)
+
+    def test_rejected_patch_is_drained(self, base_url, tmp_path, via_proxy):
+        from resumable_upload.exceptions import TusUploadFailed
+
+        url, storage = base_url
+        f = tmp_path / "data.bin"
+        f.write_bytes(b"x" * 4096)
+        uploader = TusClient(url).create_uploader(str(f), chunk_size=1024)
+        assert uploader._via_proxy
+        storage.delete_upload(uploader.url.rsplit("/", 1)[1])
+        with pytest.raises(TusUploadFailed) as ei:
+            uploader.upload_chunk()
+        uploader.close()
+        assert ei.value.status_code == 404
+        assert ei.value.response_content
+        assert ei.value.__cause__.fp.closed
+
+    def test_failed_offset_head_is_drained(self, base_url, tmp_path, via_proxy):
+        import uuid
+
+        from resumable_upload.exceptions import TusCommunicationError
+
+        url, _ = base_url
+        f = tmp_path / "data.bin"
+        f.write_bytes(b"x" * 16)
+        with pytest.raises(TusCommunicationError) as ei:
+            Uploader(url=f"{url}/{uuid.uuid4()}", file_path=str(f))
+        assert ei.value.status_code == 404
+        assert ei.value.response_content == b""  # HEAD carries no body
+        assert ei.value.__cause__.fp.closed

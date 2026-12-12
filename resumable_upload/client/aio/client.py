@@ -233,7 +233,8 @@ class AsyncTusClient:
 
         if resp.status_code >= 400:
             raise TusCommunicationError(
-                f"Failed to create upload: server returned {resp.status_code}"
+                f"Failed to create upload: server returned {resp.status_code}",
+                response_content=resp.content,
             )
 
         location: str | None = resp.headers.get("Location")
@@ -616,7 +617,8 @@ class AsyncTusClient:
             return  # Already deleted — tolerated per spec
         if resp.status_code >= 400:
             raise TusCommunicationError(
-                f"Failed to delete upload: server returned {resp.status_code}"
+                f"Failed to delete upload: server returned {resp.status_code}",
+                response_content=resp.content,
             )
 
     @_managed
@@ -734,7 +736,8 @@ class AsyncTusClient:
 
         if resp.status_code >= 400:
             raise TusCommunicationError(
-                f"Failed to create final upload: server returned {resp.status_code}"
+                f"Failed to create final upload: server returned {resp.status_code}",
+                response_content=resp.content,
             )
 
         location: str | None = resp.headers.get("Location")
@@ -836,7 +839,8 @@ class AsyncTusClient:
         resp = await self._request("HEAD", upload_url, headers)
         if resp.status_code >= 400:
             raise TusCommunicationError(
-                f"Failed to get metadata: server returned {resp.status_code}"
+                f"Failed to get metadata: server returned {resp.status_code}",
+                response_content=resp.content,
             )
         return _protocol.parse_upload_metadata(
             resp.headers.get("Upload-Metadata"), self.metadata_encoding
@@ -858,7 +862,8 @@ class AsyncTusClient:
         resp = await self._request("OPTIONS", self.url, {})
         if resp.status_code >= 400:
             raise TusCommunicationError(
-                f"Failed to get server info: server returned {resp.status_code}"
+                f"Failed to get server info: server returned {resp.status_code}",
+                response_content=resp.content,
             )
         return _protocol.parse_server_info(
             resp.headers.get("Tus-Version"),
@@ -889,6 +894,7 @@ class AsyncTusClient:
             raise TusCommunicationError(
                 f"Failed to get upload info: server returned {resp.status_code}",
                 status_code=resp.status_code,
+                response_content=resp.content,
             )
         return _protocol.parse_upload_info(
             resp.headers.get("Upload-Offset"),

@@ -10,7 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin
 
 from resumable_upload.client import _protocol
-from resumable_upload.client._mixin_base import _ClientAttrs
+from resumable_upload.client._mixin_base import _ClientAttrs, drain_http_error
 from resumable_upload.client.stats import UploadStats
 from resumable_upload.client.uploader import Uploader
 from resumable_upload.exceptions import TusCommunicationError
@@ -121,4 +121,6 @@ class ConcatenationMixin(_ClientAttrs):
                     location = urljoin(self.url, location)
                 return location
         except (HTTPError, URLError) as e:
-            raise TusCommunicationError(f"Failed to create final upload: {e}") from e
+            raise TusCommunicationError(
+                f"Failed to create final upload: {e}", response_content=drain_http_error(e)
+            ) from e
