@@ -330,7 +330,7 @@ with async entry points:
 |---|---|
 | `await uploader.upload()` | Upload entire remaining file |
 | `await uploader.upload_chunk()` | Upload one chunk; returns `True` if more remain |
-| `uploader.close()` | Release file handle |
+| `await uploader.aclose()` | Release the file handle (an `async with` block does it for you) |
 | `uploader.is_complete` | Property: `True` if offset ≥ file size |
 | `uploader.stats` | Property: `UploadStats` snapshot |
 
@@ -338,13 +338,16 @@ Because `__init__` cannot `await`, use the `AsyncUploader.open()` async
 class-method factory when you need to instantiate one directly:
 
 ```python
-uploader = await AsyncUploader.open(
+async with await AsyncUploader.open(
     url=upload_url,
     file_path="large.bin",
     chunk_size=4 * 1024 * 1024,
-)
-await uploader.upload()
+) as uploader:
+    await uploader.upload()
 ```
+
+Like `Uploader`'s `with`, `async with` closes the file handle on exit, also when
+the upload raises. It works the same on `await client.create_uploader(...)`.
 
 ### Example
 

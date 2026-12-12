@@ -496,3 +496,33 @@ async def test_async_rejected_chunk_carries_body(asgi_base, tmp_path):
         await up.aclose()
     assert ei.value.status_code == 404
     assert ei.value.response_content
+
+
+@pytest.mark.anyio
+async def test_async_uploader_async_with_closes_file(asgi_base, tmp_path):
+    """`async with` closes the uploader's file handle, as `with` does for Uploader."""
+    from resumable_upload.client.aio.client import AsyncTusClient
+
+    transport, base = asgi_base
+    f = tmp_path / "data.bin"
+    f.write_bytes(b"x" * 4096)
+    async with AsyncTusClient(base, _transport=transport, chunk_size=1024) as client:
+        async with await client.create_uploader(str(f)) as up:
+            await up.upload()
+            assert not up._file_handle.closed
+        assert up._file_handle.closed
+        assert (await client.get_upload_info(up.url))["offset"] == 4096
+
+
+@pytest.mark.anyio
+async def test_async_uploader_async_with_closes_file_on_error(asgi_base, tmp_path):
+    from resumable_upload.client.aio.client import AsyncTusClient
+
+    transport, base = asgi_base
+    f = tmp_path / "data.bin"
+    f.write_bytes(b"x" * 16)
+    async with AsyncTusClient(base, _transport=transport) as client:
+        with pytest.raises(RuntimeError, match="boom"):
+            async with await client.create_uploader(str(f)) as up:
+                raise RuntimeError("boom")
+        assert up._file_handle.closed
