@@ -404,6 +404,13 @@ class AsyncUploader:
         if self._owns_file and fh is not None and not fh.closed:
             await asyncio.to_thread(fh.close)
 
+    async def __aenter__(self) -> AsyncUploader:
+        return self
+
+    async def __aexit__(self, *_: Any) -> None:
+        """Async context manager exit: ``aclose()``, like ``Uploader``'s ``with``."""
+        await self.aclose()
+
     @property
     def stats(self) -> UploadStats:
         """Get upload statistics (read-only snapshot)."""
