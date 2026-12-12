@@ -465,3 +465,34 @@ async def test_async_hooks_fire_on_every_request(asgi_base, tmp_path):
     assert befores.count("OPTIONS") == 1
     assert befores.count("DELETE") == 1
     assert sorted(afters) == sorted(befores)
+
+
+@pytest.mark.anyio
+async def test_async_error_body_lands_in_response_content(asgi_base):
+    """Same contract as the sync client: the server's error body is kept."""
+    from resumable_upload.client.aio.client import AsyncTusClient
+    from resumable_upload.exceptions import TusCommunicationError
+
+    transport, base = asgi_base
+    async with AsyncTusClient(base, _transport=transport) as client:
+        with pytest.raises(TusCommunicationError) as ei:
+            await client.delete_upload(f"{base}/nope")
+    assert ei.value.response_content == b"Invalid upload ID format"
+
+
+@pytest.mark.anyio
+async def test_async_rejected_chunk_carries_body(asgi_base, tmp_path):
+    from resumable_upload.client.aio.client import AsyncTusClient
+    from resumable_upload.exceptions import TusUploadFailed
+
+    transport, base = asgi_base
+    f = tmp_path / "data.bin"
+    f.write_bytes(b"x" * 4096)
+    async with AsyncTusClient(base, _transport=transport, chunk_size=1024) as client:
+        up = await client.create_uploader(str(f))
+        await client.delete_upload(up.url)
+        with pytest.raises(TusUploadFailed) as ei:
+            await up.upload_chunk()
+        await up.aclose()
+    assert ei.value.status_code == 404
+    assert ei.value.response_content

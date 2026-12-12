@@ -8,7 +8,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 
 from resumable_upload.client import _protocol
-from resumable_upload.client._mixin_base import _ClientAttrs
+from resumable_upload.client._mixin_base import _ClientAttrs, drain_http_error
 from resumable_upload.exceptions import TusCommunicationError
 
 
@@ -61,6 +61,7 @@ class ProtocolMixin(_ClientAttrs):
         except (HTTPError, URLError) as e:
             raise TusCommunicationError(
                 f"Failed to get metadata: {str(e)}",
+                response_content=drain_http_error(e),
             ) from e
 
     def get_upload_info(self, upload_url: str) -> dict[str, Any]:
@@ -103,6 +104,7 @@ class ProtocolMixin(_ClientAttrs):
             raise TusCommunicationError(
                 f"Failed to get upload info: {str(e)}",
                 status_code=e.code if isinstance(e, HTTPError) else None,
+                response_content=drain_http_error(e),
             ) from e
 
     def get_server_info(self) -> dict[str, str | list[str] | int | None]:
@@ -135,4 +137,5 @@ class ProtocolMixin(_ClientAttrs):
         except (HTTPError, URLError) as e:
             raise TusCommunicationError(
                 f"Failed to get server info: {str(e)}",
+                response_content=drain_http_error(e),
             ) from e

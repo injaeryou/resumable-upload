@@ -8,12 +8,34 @@ the concrete ``TusClient.__init__``; this module only declares the shape.
 
 import ssl
 from collections.abc import Callable
+from http.client import HTTPException
 from typing import IO, Any
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from resumable_upload.client.stats import UploadStats
 from resumable_upload.fingerprint import Fingerprint
 from resumable_upload.url_storage import URLStorage
+
+
+def drain_http_error(e: URLError) -> bytes | None:
+    """Read and close the response an ``HTTPError`` carries.
+
+    urllib keeps the error response (and its socket) open until garbage
+    collection. Callers wrap the error in ``TusCommunicationError``, so the
+    body moves to ``response_content`` and the response is closed here.
+    ``None`` for a transport error, which has no response, and when the body
+    cannot be read: the status the caller reports is the error, the body only
+    detail, and a failed read must not replace ``TusCommunicationError``.
+    """
+    if not isinstance(e, HTTPError):
+        return None
+    try:
+        return e.read()
+    except (OSError, HTTPException):  # e.g. a reset, or IncompleteRead on a short body
+        return None
+    finally:
+        e.close()
 
 
 class _ClientAttrs:

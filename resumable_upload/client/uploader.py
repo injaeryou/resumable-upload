@@ -14,6 +14,7 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, getproxies, proxy_bypass, urlopen
 
 from resumable_upload.client import _protocol
+from resumable_upload.client._mixin_base import drain_http_error
 from resumable_upload.client.stats import UploadStats
 from resumable_upload.exceptions import TusCommunicationError, TusUploadFailed
 
@@ -284,6 +285,7 @@ class Uploader:
             raise TusCommunicationError(
                 f"Failed to get offset: {str(e)}",
                 status_code=e.code if isinstance(e, HTTPError) else None,
+                response_content=drain_http_error(e),
             ) from e
 
     def _upload_chunk(self, data: bytes) -> None:
@@ -349,6 +351,7 @@ class Uploader:
                 # Length is now committed server-side; don't resend it.
                 self._length_deferred = False
         except HTTPError as e:
+            content = drain_http_error(e)
             if e.code == 409:
                 raise _OffsetMismatch(
                     f"Server offset mismatch at local offset {self.offset}: {e}"
@@ -356,6 +359,7 @@ class Uploader:
             raise TusUploadFailed(
                 f"Failed to upload chunk at offset {self.offset}: {e}",
                 status_code=e.code,
+                response_content=content,
             ) from e
         except URLError as e:
             raise TusUploadFailed(

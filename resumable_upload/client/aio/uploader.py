@@ -170,6 +170,7 @@ class AsyncUploader:
             raise TusCommunicationError(
                 f"Failed to get offset: server returned {resp.status_code}",
                 status_code=resp.status_code,
+                response_content=resp.content,
             )
         if self._after_response is not None:
             self._after_response("HEAD", self.url, resp.status_code)
@@ -234,6 +235,7 @@ class AsyncUploader:
             raise TusUploadFailed(
                 f"Failed to upload chunk at offset {self.offset}: {resp.status_code}",
                 status_code=resp.status_code,
+                response_content=resp.content,
             )
 
         if self._after_response is not None:
