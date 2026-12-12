@@ -996,3 +996,53 @@ class TestUploaderUrllibErrorResponse:
         assert ei.value.status_code == 404
         assert ei.value.response_content == b""  # HEAD carries no body
         assert ei.value.__cause__.fp.closed
+
+
+class TestRetryExhaustionKeepsDetails:
+    """The error raised once retries run out (or are vetoed) keeps the last status and body."""
+
+    @pytest.fixture
+    def uploader(self, tmp_path, monkeypatch):
+        import io
+        from urllib.error import HTTPError
+
+        storage = SQLiteStorage(db_path=str(tmp_path / "t.db"), upload_dir=str(tmp_path / "up"))
+
+        class Handler(TusHTTPRequestHandler):
+            pass
+
+        Handler.tus_server = TusServer(storage=storage, base_path="/files")
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        Thread(target=server.serve_forever, daemon=True).start()
+        f = tmp_path / "data.bin"
+        f.write_bytes(b"x" * 2048)
+        client = TusClient(f"http://127.0.0.1:{server.server_address[1]}/files")
+        up = client.create_uploader(str(f), chunk_size=1024)
+
+        def busy(req):
+            raise HTTPError(up.url, 503, "Service Unavailable", {}, io.BytesIO(b"busy"))  # type: ignore[arg-type]
+
+        monkeypatch.setattr(up, "_send", busy)
+        up.max_retries = 1
+        up.retry_delay = 0.0
+        yield up
+        up.close()
+        server.shutdown()
+        server.server_close()
+
+    def test_exhausted_retries_keep_status_and_body(self, uploader):
+        from resumable_upload.exceptions import TusUploadFailed
+
+        with pytest.raises(TusUploadFailed, match="after 2 attempts") as ei:
+            uploader.upload_chunk()
+        assert ei.value.status_code == 503
+        assert ei.value.response_content == b"busy"
+
+    def test_vetoed_retry_keeps_status_and_body(self, uploader):
+        from resumable_upload.exceptions import TusUploadFailed
+
+        uploader._on_should_retry = lambda err, attempt: False
+        with pytest.raises(TusUploadFailed, match="vetoed") as ei:
+            uploader.upload_chunk()
+        assert ei.value.status_code == 503
+        assert ei.value.response_content == b"busy"

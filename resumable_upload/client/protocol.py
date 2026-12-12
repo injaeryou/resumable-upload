@@ -61,6 +61,7 @@ class ProtocolMixin(_ClientAttrs):
         except (HTTPError, URLError) as e:
             raise TusCommunicationError(
                 f"Failed to get metadata: {str(e)}",
+                status_code=e.code if isinstance(e, HTTPError) else None,
                 response_content=drain_http_error(e),
             ) from e
 
@@ -137,5 +138,6 @@ class ProtocolMixin(_ClientAttrs):
         except (HTTPError, URLError) as e:
             raise TusCommunicationError(
                 f"Failed to get server info: {str(e)}",
+                status_code=e.code if isinstance(e, HTTPError) else None,
                 response_content=drain_http_error(e),
             ) from e

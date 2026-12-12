@@ -99,7 +99,11 @@ class _ClientAttrs:
         req = Request(url, data=data, headers=headers, method=method)
         response = urlopen(req, context=self.ssl_context, timeout=self.timeout)
         if self.after_response is not None:
-            self.after_response(method, url, response.status)
+            try:
+                self.after_response(method, url, response.status)
+            except BaseException:
+                response.close()  # the caller never gets it to close
+                raise
         return response
 
     def get_upload_info(self, upload_url: str) -> dict[str, Any]:

@@ -526,3 +526,52 @@ async def test_async_uploader_async_with_closes_file_on_error(asgi_base, tmp_pat
             async with await client.create_uploader(str(f)) as up:
                 raise RuntimeError("boom")
         assert up._file_handle.closed
+
+
+@pytest.mark.anyio
+async def test_async_rejected_create_carries_status_and_body(tmp_path):
+    from resumable_upload.asgi import TusASGIApp
+    from resumable_upload.client.aio.client import AsyncTusClient
+    from resumable_upload.exceptions import TusCommunicationError, TusHookError
+
+    def reject(upload_id, metadata, upload_length):
+        raise TusHookError("quota exceeded", status_code=403)
+
+    tus = TusServer(
+        storage=SQLiteStorage(db_path=str(tmp_path / "u.db"), upload_dir=str(tmp_path / "files")),
+        base_path="/files",
+        on_upload_create=reject,
+    )
+    transport = httpx.ASGITransport(app=TusASGIApp(tus))
+    f = tmp_path / "a.bin"
+    f.write_bytes(b"abc")
+    async with AsyncTusClient("http://testserver/files", _transport=transport) as client:
+        with pytest.raises(TusCommunicationError) as ei:
+            await client.upload_file(str(f))
+    assert ei.value.status_code == 403
+    assert ei.value.response_content == b"quota exceeded"
+
+
+@pytest.mark.anyio
+async def test_async_exhausted_retries_keep_status_and_body(asgi_base, tmp_path, monkeypatch):
+    from resumable_upload.client.aio import uploader as uploader_mod
+    from resumable_upload.client.aio.client import AsyncTusClient
+    from resumable_upload.exceptions import TusUploadFailed
+
+    transport, base = asgi_base
+    f = tmp_path / "data.bin"
+    f.write_bytes(b"x" * 2048)
+    async with AsyncTusClient(
+        base, _transport=transport, chunk_size=1024, max_retries=1, retry_delay=0.0
+    ) as client:
+        up = await client.create_uploader(str(f))
+
+        async def busy(*args, **kwargs):
+            return httpx.Response(503, content=b"busy")
+
+        monkeypatch.setattr(uploader_mod._http, "request", busy)
+        with pytest.raises(TusUploadFailed, match="after 2 attempts") as ei:
+            await up.upload_chunk()
+        await up.aclose()
+    assert ei.value.status_code == 503
+    assert ei.value.response_content == b"busy"
