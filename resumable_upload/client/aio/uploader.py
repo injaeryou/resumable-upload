@@ -279,7 +279,9 @@ class AsyncUploader:
                         with self.stats_lock:
                             self._stats.chunks_failed += 1
                         raise TusUploadFailed(
-                            f"Retry vetoed by on_should_retry at offset {self.offset}: {e}"
+                            f"Retry vetoed by on_should_retry at offset {self.offset}: {e}",
+                            status_code=getattr(e, "status_code", None),
+                            response_content=getattr(e, "response_content", None),
                         ) from e
                 elif not _protocol.is_retriable_status(getattr(e, "status_code", None)):
                     with self.stats_lock:
@@ -299,6 +301,8 @@ class AsyncUploader:
                     raise TusUploadFailed(
                         f"Failed to upload chunk at offset {self.offset} "
                         f"after {self.max_retries + 1} attempts: {str(e)}",
+                        status_code=getattr(e, "status_code", None),
+                        response_content=getattr(e, "response_content", None),
                     ) from e
 
         error_msg = str(last_error) if last_error else "Unknown error"

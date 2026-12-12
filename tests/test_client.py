@@ -659,3 +659,64 @@ class TestErrorResponseIsDrained:
         e = HTTPError("http://x/files/1", 500, "Server Error", {}, Short())  # type: ignore[arg-type]
         assert drain_http_error(e) is None
         assert e.fp.closed
+
+
+class TestErrorAttributesAreComplete:
+    """Every wrapped server error carries status_code; hook failures don't leak responses."""
+
+    @pytest.fixture
+    def base_url(self, tmp_path):
+        from resumable_upload.exceptions import TusHookError
+
+        def reject(upload_id, metadata, upload_length):
+            raise TusHookError("quota exceeded", status_code=403)
+
+        storage = SQLiteStorage(db_path=str(tmp_path / "t.db"), upload_dir=str(tmp_path / "up"))
+
+        class Handler(TusHTTPRequestHandler):
+            pass
+
+        Handler.tus_server = TusServer(storage=storage, base_path="/files", on_upload_create=reject)
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        Thread(target=server.serve_forever, daemon=True).start()
+        yield f"http://127.0.0.1:{server.server_address[1]}/files"
+        server.shutdown()
+        server.server_close()
+
+    def test_rejected_create_carries_status_and_body(self, base_url, tmp_path):
+        from resumable_upload.exceptions import TusCommunicationError
+
+        f = tmp_path / "a.bin"
+        f.write_bytes(b"abc")
+        with pytest.raises(TusCommunicationError) as ei:
+            TusClient(base_url).upload_file(str(f))
+        assert ei.value.status_code == 403
+        assert ei.value.response_content == b"quota exceeded"
+
+    def test_rejected_delete_carries_status(self, base_url):
+        from resumable_upload.exceptions import TusCommunicationError
+
+        with pytest.raises(TusCommunicationError) as ei:
+            TusClient(base_url).delete_upload(f"{base_url}/nope")
+        assert ei.value.status_code == 400
+
+    def test_after_response_failure_closes_the_response(self, monkeypatch):
+        from resumable_upload.client import _mixin_base
+
+        class Response:
+            status = 200
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        resp = Response()
+        monkeypatch.setattr(_mixin_base, "urlopen", lambda *a, **kw: resp)
+
+        def boom(method, url, status):
+            raise RuntimeError("hook failed")
+
+        client = TusClient("http://127.0.0.1:9/files", after_response=boom)
+        with pytest.raises(RuntimeError, match="hook failed"):
+            client._open("OPTIONS", client.url, {})
+        assert resp.closed

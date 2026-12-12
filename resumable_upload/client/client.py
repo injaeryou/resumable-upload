@@ -353,6 +353,7 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
                 return  # Upload already deleted
             raise TusCommunicationError(
                 f"Failed to delete upload: {str(e)}",
+                status_code=e.code if isinstance(e, HTTPError) else None,
                 response_content=content,
             ) from e
 
@@ -409,6 +410,7 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
         except (HTTPError, URLError) as e:
             raise TusCommunicationError(
                 f"Failed to create upload: {str(e)}",
+                status_code=e.code if isinstance(e, HTTPError) else None,
                 response_content=drain_http_error(e),
             ) from e
 

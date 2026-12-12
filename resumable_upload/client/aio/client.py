@@ -234,6 +234,7 @@ class AsyncTusClient:
         if resp.status_code >= 400:
             raise TusCommunicationError(
                 f"Failed to create upload: server returned {resp.status_code}",
+                status_code=resp.status_code,
                 response_content=resp.content,
             )
 
@@ -618,6 +619,7 @@ class AsyncTusClient:
         if resp.status_code >= 400:
             raise TusCommunicationError(
                 f"Failed to delete upload: server returned {resp.status_code}",
+                status_code=resp.status_code,
                 response_content=resp.content,
             )
 
@@ -737,6 +739,7 @@ class AsyncTusClient:
         if resp.status_code >= 400:
             raise TusCommunicationError(
                 f"Failed to create final upload: server returned {resp.status_code}",
+                status_code=resp.status_code,
                 response_content=resp.content,
             )
 
@@ -840,6 +843,7 @@ class AsyncTusClient:
         if resp.status_code >= 400:
             raise TusCommunicationError(
                 f"Failed to get metadata: server returned {resp.status_code}",
+                status_code=resp.status_code,
                 response_content=resp.content,
             )
         return _protocol.parse_upload_metadata(
@@ -863,6 +867,7 @@ class AsyncTusClient:
         if resp.status_code >= 400:
             raise TusCommunicationError(
                 f"Failed to get server info: server returned {resp.status_code}",
+                status_code=resp.status_code,
                 response_content=resp.content,
             )
         return _protocol.parse_server_info(

@@ -122,5 +122,7 @@ class ConcatenationMixin(_ClientAttrs):
                 return location
         except (HTTPError, URLError) as e:
             raise TusCommunicationError(
-                f"Failed to create final upload: {e}", response_content=drain_http_error(e)
+                f"Failed to create final upload: {e}",
+                status_code=e.code if isinstance(e, HTTPError) else None,
+                response_content=drain_http_error(e),
             ) from e
