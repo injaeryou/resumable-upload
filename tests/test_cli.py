@@ -118,8 +118,8 @@ class TestCLI:
                 "--log-level",
                 "WARNING",
             ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         try:
             deadline = time.time() + 5
@@ -170,8 +170,8 @@ class TestCLI:
                 "--log-level",
                 "WARNING",
             ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         try:
             deadline = time.time() + 5
@@ -221,8 +221,8 @@ class TestCLI:
                 "--log-level",
                 "WARNING",
             ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         try:
             deadline = time.time() + 5

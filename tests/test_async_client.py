@@ -325,6 +325,7 @@ async def test_standalone_call_keeps_uploader_client_alive(asgi_base, tmp_path):
     assert (await client.get_upload_info(uploader.url))["offset"] == 0
     await uploader.upload()
     assert (await client.get_upload_info(uploader.url))["offset"] == len(payload)
+    await uploader.aclose()
     await client.aclose()
 
 
@@ -377,6 +378,7 @@ async def test_async_uploader_does_not_retry_client_errors(asgi_base, tmp_path, 
         monkeypatch.setattr(uploader_mod._http, "request", bad_request)
         with pytest.raises(TusUploadFailed) as ei:
             await up.upload_chunk()
+        await up.aclose()
         assert calls == 1
         assert ei.value.status_code == 400
 

@@ -105,27 +105,31 @@ class TestDownloadEnabled:
 
     def test_content_type_from_metadata_filetype(self, server):
         location = _upload(server, b"fake-png", metadata=f"filetype {_b64('image/png')}")
-        status, headers, _ = server.handle_request("GET", location, _h(), b"")
+        status, headers, body = server.handle_request("GET", location, _h(), b"")
+        body.close()
         assert status == 200
         assert headers["Content-Type"] == "image/png"
 
     def test_invalid_filetype_falls_back_to_octet_stream(self, server):
         location = _upload(server, b"x", metadata=f"filetype {_b64('not a mime !!')}")
-        status, headers, _ = server.handle_request("GET", location, _h(), b"")
+        status, headers, body = server.handle_request("GET", location, _h(), b"")
+        body.close()
         assert status == 200
         assert headers["Content-Type"] == "application/octet-stream"
 
     def test_html_filetype_served_as_attachment(self, server):
         # Anti-XSS: even a valid text/html filetype must never render inline.
         location = _upload(server, b"<script>", metadata=f"filetype {_b64('text/html')}")
-        status, headers, _ = server.handle_request("GET", location, _h(), b"")
+        status, headers, body = server.handle_request("GET", location, _h(), b"")
+        body.close()
         assert status == 200
         assert headers["Content-Disposition"].startswith("attachment")
 
     def test_filename_sanitized_in_disposition(self, server):
         evil = 'a"b\r\nSet-Cookie: x=1;.txt'
         location = _upload(server, b"x", metadata=f"filename {_b64(evil)}")
-        status, headers, _ = server.handle_request("GET", location, _h(), b"")
+        status, headers, body = server.handle_request("GET", location, _h(), b"")
+        body.close()
         assert status == 200
         disposition = headers["Content-Disposition"]
         assert "\r" not in disposition and "\n" not in disposition

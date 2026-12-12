@@ -253,6 +253,7 @@ class TestNativeRoundTrip:
                 with urllib.request.urlopen(req) as r:
                     code = r.status
             except urllib.error.HTTPError as e:
+                e.close()
                 code = e.code
             with lock:
                 codes.append(code)
@@ -347,6 +348,7 @@ class TestClientAgainstTusd:
         req = urllib.request.Request(url, method="HEAD", headers={"Tus-Resumable": "1.0.0"})
         with pytest.raises(urllib.error.HTTPError) as exc:
             urllib.request.urlopen(req)
+        exc.value.close()
         assert exc.value.code == 404
 
     def test_metadata_roundtrip(self, tusd_server, tmp_path):
