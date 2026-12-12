@@ -171,7 +171,7 @@ class TestMetricsHTTPEndpoint:
             urllib.request.urlopen(
                 urllib.request.Request(f"http://127.0.0.1:{port}/files", method="OPTIONS"),
                 timeout=2,
-            )
+            ).close()
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=2) as resp:
                 assert resp.status == 200
                 body = resp.read().decode()
@@ -198,6 +198,7 @@ class TestMetricsHTTPEndpoint:
         try:
             with pytest.raises(HTTPError) as exc:
                 urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=2)
+            exc.value.close()
             assert exc.value.code == 404
         finally:
             server.shutdown()
