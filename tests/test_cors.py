@@ -184,6 +184,7 @@ class TestTransportRejectionsCarryCORS:
             with urllib.request.urlopen(req) as resp:
                 return resp.status, resp.headers
         except urllib.error.HTTPError as e:
+            e.close()
             return e.code, e.headers
 
     def test_chunk_over_cap_is_readable_cross_origin(self, port):

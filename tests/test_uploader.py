@@ -53,6 +53,7 @@ class TestUploader:
         yield f"http://127.0.0.1:{port}/files", storage
 
         server.shutdown()
+        server.server_close()
 
     @pytest.fixture
     def client(self, server):

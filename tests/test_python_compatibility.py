@@ -76,6 +76,7 @@ class TestPythonCompatibility:
 
             assert port > 0
             server.shutdown()
+            server.server_close()
         finally:
             import shutil
 
@@ -126,6 +127,7 @@ class TestPythonCompatibility:
             assert uploaded_data == test_data
 
             server.shutdown()
+            server.server_close()
         finally:
             import shutil
 
@@ -186,6 +188,7 @@ class TestPythonCompatibility:
                 uploader.close()
 
             server.shutdown()
+            server.server_close()
         finally:
             import shutil
 
@@ -229,6 +232,7 @@ class TestPythonCompatibility:
             assert upload_info is None, "Upload should be deleted"
 
             server.shutdown()
+            server.server_close()
         finally:
             import shutil
 

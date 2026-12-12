@@ -48,7 +48,7 @@ def _spawn_server(port: int, cwd: Path, script: str = "http_server.py") -> subpr
         [sys.executable, str(EXAMPLES / "server" / script), str(port)],
         cwd=str(cwd),
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
     )
     try:
         _wait_until_ready(port)

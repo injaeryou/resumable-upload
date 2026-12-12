@@ -336,6 +336,7 @@ class TestDownloadFilenameEncoding:
             b"hi",
         )
         status, get_headers, body = server.handle_request("GET", headers["Location"], _h(), b"")
+        body.close()
         assert status == 200
         disposition = get_headers["Content-Disposition"]
         # Header value must be latin-1 encodable (stdlib transport requirement)
@@ -357,7 +358,8 @@ class TestDownloadFilenameEncoding:
             ),
             b"hi",
         )
-        _, get_headers, _ = server.handle_request("GET", headers["Location"], _h(), b"")
+        _, get_headers, body = server.handle_request("GET", headers["Location"], _h(), b"")
+        body.close()
         assert 'filename="report.docx"' in get_headers["Content-Disposition"]
 
 
