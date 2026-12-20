@@ -1,3 +1,7 @@
+---
+description: "Trace TusClient requests with before_request/after_response hooks and customize which failures are retried."
+---
+
 # Observability & Custom Retry Gating
 
 `TusClient` exposes three lightweight hooks for tracing requests and shaping retry behaviour. They cost nothing when unset.

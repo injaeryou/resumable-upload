@@ -12,7 +12,11 @@ license = {text = "MIT"}
 authors = [
     {name = "Injae Ryou", email = "injaeryou@gmail.com"}
 ]
-keywords = ["tus", "upload", "resumable", "file-upload", "server", "client", "http"]
+keywords = [
+    "tus", "tus-protocol", "tus-server", "tus-client", "upload", "resumable", "resumable-upload",
+    "file-upload", "chunked-upload", "large-file-upload", "server", "client", "http",
+    "asgi", "fastapi", "flask", "django", "s3",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",

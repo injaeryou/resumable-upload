@@ -1,3 +1,7 @@
+---
+description: "Zero-dependency Prometheus metrics for the Python TUS server: enabling the endpoint and the counters it exposes."
+---
+
 # Metrics
 
 `TusServer` ships with a zero-dependency Prometheus-text metrics registry. It exposes counters only — histograms and gauges are deliberately out of scope so the core can stay free of `prometheus_client`.

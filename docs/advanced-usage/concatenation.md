@@ -1,3 +1,7 @@
+---
+description: "Split large files into partial uploads, send them in parallel and merge them server-side with the TUS concatenation extension in Python."
+---
+
 # Concatenation & Parallel Uploads
 
 The TUS [`concatenation` extension](https://tus.io/protocols/resumable-upload.html#concatenation) lets a single logical file be split into N partial uploads that the server merges into one final upload. The library implements both the server side (SQLite, S3, GCS, Azure) and the client side.

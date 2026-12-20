@@ -1,3 +1,7 @@
+---
+description: "Add TUS resumable file uploads to a Django app with resumable-upload."
+---
+
 # Django
 
 ```python

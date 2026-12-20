@@ -1,3 +1,7 @@
+---
+description: "Run a TUS resumable upload server, or upload and download files, from the command line with the resumable-upload CLI."
+---
+
 # CLI
 
 The package installs a `resumable-upload` console script that runs a TUS server with no Python boilerplate. Equivalent invocation: `python -m resumable_upload`. Try it without installing: `uvx resumable-upload --help`.
