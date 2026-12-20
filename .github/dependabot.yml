@@ -11,6 +11,10 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # Propose a release only after 14 days, so a bad or compromised one has time
+    # to be yanked, and pins stay installable under a uv `exclude-newer` window.
+    cooldown:
+      default-days: 14
     groups:
       python:
         patterns: ["*"]
@@ -18,6 +22,9 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # Same as pip: the ruff pin and the ruff-pre-commit rev move together.
+    cooldown:
+      default-days: 14
     groups:
       pre-commit:
         patterns: ["*"]
