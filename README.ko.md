@@ -309,6 +309,7 @@ make install
 make test-minimal      # 최소 테스트 (웹 프레임워크 제외)
 make test              # 전체 테스트
 make lint              # 린팅
+make fix               # 린트 자동 수정 + 포맷팅
 make format            # 코드 포맷팅
 make test-all-versions # 모든 Python 버전 테스트 (3.11-3.15, tox 필요)
 make ci                # 전체 CI 검사 (린팅 + 포맷팅 + 테스트)

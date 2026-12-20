@@ -1,4 +1,4 @@
-.PHONY: help install install-pip lint format format-check type-check test test-all test-all-versions ci clean interop check-surfaces verify
+.PHONY: help install install-pip lint fix format format-check type-check test test-all test-all-versions ci clean interop check-surfaces verify
 
 # Use Python from activated virtual environment if available, otherwise detect
 # Priority: .venv/bin/python > venv/bin/python > VIRTUAL_ENV/bin/python > python3 from PATH
@@ -12,6 +12,7 @@ help:
 	@echo "  make install          - Install package with all dependencies (using uv, recommended)"
 	@echo "  make install-pip      - Install package with all dependencies (using pip)"
 	@echo "  make lint             - Run ruff linting"
+	@echo "  make fix              - Apply ruff lint fixes, then format"
 	@echo "  make format           - Format code with ruff (auto-fix)"
 	@echo "  make format-check     - Verify formatting without modifying files"
 	@echo "  make type-check       - Run ty type checker on resumable_upload/"
@@ -36,6 +37,10 @@ install-pip:
 
 lint:
 	$(RUN) ruff check .
+
+fix:
+	$(RUN) ruff check --fix .
+	$(RUN) ruff format .
 
 format:
 	$(RUN) ruff format .
