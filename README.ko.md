@@ -231,19 +231,19 @@ final_url = client.create_final_upload(
 
 ## 🔧 고급 사용법
 
-자세한 가이드는 **[문서 사이트의 Advanced Usage 섹션](https://injaeryou.github.io/resumable-upload/advanced-usage/retry/)**을 참조하세요:
+자세한 가이드는 **[문서 사이트의 Advanced Usage 섹션](https://resumable-upload.injaeryou.dev/advanced-usage/retry/)**을 참조하세요:
 
-- 지수 백오프 자동 재시도와 `on_should_retry` 제어 — [Retry & Error Handling](https://injaeryou.github.io/resumable-upload/advanced-usage/retry/)
-- 중단된 업로드 재개 (세션 내 및 세션 간) — [Resume & Partial Uploads](https://injaeryou.github.io/resumable-upload/advanced-usage/resume/)
-- Concatenation 확장 + `parallel_uploads=N` — [Concatenation & Parallel Uploads](https://injaeryou.github.io/resumable-upload/advanced-usage/concatenation/)
-- 트레이싱·재시도 훅 — [Observability & Retry Gating](https://injaeryou.github.io/resumable-upload/advanced-usage/observability/)
-- `Uploader`를 통한 청크 단위 제어 + `stop_event` 취소 — [Low-Level Uploader](https://injaeryou.github.io/resumable-upload/advanced-usage/uploader/)
-- 웹 프레임워크 통합: [Flask](https://injaeryou.github.io/resumable-upload/web-frameworks/flask/), [FastAPI](https://injaeryou.github.io/resumable-upload/web-frameworks/fastapi/), [Django](https://injaeryou.github.io/resumable-upload/web-frameworks/django/), [범용 ASGI](https://injaeryou.github.io/resumable-upload/web-frameworks/asgi/)
-- 운영: [CLI](https://injaeryou.github.io/resumable-upload/operations/cli/), [Metrics](https://injaeryou.github.io/resumable-upload/operations/metrics/), [Distributed Locks](https://injaeryou.github.io/resumable-upload/operations/locks/)
+- 지수 백오프 자동 재시도와 `on_should_retry` 제어 — [Retry & Error Handling](https://resumable-upload.injaeryou.dev/advanced-usage/retry/)
+- 중단된 업로드 재개 (세션 내 및 세션 간) — [Resume & Partial Uploads](https://resumable-upload.injaeryou.dev/advanced-usage/resume/)
+- Concatenation 확장 + `parallel_uploads=N` — [Concatenation & Parallel Uploads](https://resumable-upload.injaeryou.dev/advanced-usage/concatenation/)
+- 트레이싱·재시도 훅 — [Observability & Retry Gating](https://resumable-upload.injaeryou.dev/advanced-usage/observability/)
+- `Uploader`를 통한 청크 단위 제어 + `stop_event` 취소 — [Low-Level Uploader](https://resumable-upload.injaeryou.dev/advanced-usage/uploader/)
+- 웹 프레임워크 통합: [Flask](https://resumable-upload.injaeryou.dev/web-frameworks/flask/), [FastAPI](https://resumable-upload.injaeryou.dev/web-frameworks/fastapi/), [Django](https://resumable-upload.injaeryou.dev/web-frameworks/django/), [범용 ASGI](https://resumable-upload.injaeryou.dev/web-frameworks/asgi/)
+- 운영: [CLI](https://resumable-upload.injaeryou.dev/operations/cli/), [Metrics](https://resumable-upload.injaeryou.dev/operations/metrics/), [Distributed Locks](https://resumable-upload.injaeryou.dev/operations/locks/)
 
 ## 📚 API 참조
 
-전체 API 문서는 문서 사이트 참조: [Client](https://injaeryou.github.io/resumable-upload/api-reference/client/), [Server](https://injaeryou.github.io/resumable-upload/api-reference/server/), [Storage](https://injaeryou.github.io/resumable-upload/api-reference/storage/), [Exceptions & Utilities](https://injaeryou.github.io/resumable-upload/api-reference/exceptions/).
+전체 API 문서는 문서 사이트 참조: [Client](https://resumable-upload.injaeryou.dev/api-reference/client/), [Server](https://resumable-upload.injaeryou.dev/api-reference/server/), [Storage](https://resumable-upload.injaeryou.dev/api-reference/storage/), [Exceptions & Utilities](https://resumable-upload.injaeryou.dev/api-reference/exceptions/).
 
 ### 빠른 참조
 
@@ -258,11 +258,11 @@ final_url = client.create_final_upload(
 
 ### 주요 파라미터
 
-**`TusClient`**: `url`, `chunk_size` (기본값 1 MB), `checksum` (SHA1, 기본값 `True`), `max_retries` (기본값 3), `retry_delay` (기본값 1.0s, 지수 백오프 최대 60s), `timeout` (기본값 30s), `store_url` / `url_storage` (세션 간 재개), `verify_tls_cert`, `headers` — 요청 훅, PATCH-over-POST 터널링, 요청 ID 주입 등 전체 목록: **[클라이언트 API 레퍼런스](https://injaeryou.github.io/resumable-upload/api-reference/client/)**
+**`TusClient`**: `url`, `chunk_size` (기본값 1 MB), `checksum` (SHA1, 기본값 `True`), `max_retries` (기본값 3), `retry_delay` (기본값 1.0s, 지수 백오프 최대 60s), `timeout` (기본값 30s), `store_url` / `url_storage` (세션 간 재개), `verify_tls_cert`, `headers` — 요청 훅, PATCH-over-POST 터널링, 요청 ID 주입 등 전체 목록: **[클라이언트 API 레퍼런스](https://resumable-upload.injaeryou.dev/api-reference/client/)**
 
-**`TusServer`**: `storage`, `base_path` (기본값 `/files`), `max_size`, `upload_expiry`, `cors_allow_origins`, `request_timeout` (기본값 30s — Slowloris 공격 방어) — 프록시/`Location` 설정, CORS 자격 증명, 다운로드, 체크섬 트레일러, 기능 토글 등 전체 목록: **[서버 API 레퍼런스](https://injaeryou.github.io/resumable-upload/api-reference/server/)**
+**`TusServer`**: `storage`, `base_path` (기본값 `/files`), `max_size`, `upload_expiry`, `cors_allow_origins`, `request_timeout` (기본값 30s — Slowloris 공격 방어) — 프록시/`Location` 설정, CORS 자격 증명, 다운로드, 체크섬 트레일러, 기능 토글 등 전체 목록: **[서버 API 레퍼런스](https://resumable-upload.injaeryou.dev/api-reference/server/)**
 
-**`lock_backend`**: `TusServer`는 기본으로 in-process `InMemoryLockBackend`를 설치하므로 한 업로드에 대한 동시 `PATCH`/`DELETE`가 프로세스 안에서 직렬화됩니다 — `lock_wait_seconds`(5초)를 넘기면 진 쪽은 **`423 Locked`**를 받습니다. 멀티프로세스·멀티노드 배포는 `RedisLockBackend`를 넘겨야 합니다. 끄려면 `lock_backend=None`을 넘기거나, 락이 없는 `TusServerCore`를 쓰세요: **[락 백엔드](https://injaeryou.github.io/resumable-upload/operations/locks/)**
+**`lock_backend`**: `TusServer`는 기본으로 in-process `InMemoryLockBackend`를 설치하므로 한 업로드에 대한 동시 `PATCH`/`DELETE`가 프로세스 안에서 직렬화됩니다 — `lock_wait_seconds`(5초)를 넘기면 진 쪽은 **`423 Locked`**를 받습니다. 멀티프로세스·멀티노드 배포는 `RedisLockBackend`를 넘겨야 합니다. 끄려면 `lock_backend=None`을 넘기거나, 락이 없는 `TusServerCore`를 쓰세요: **[락 백엔드](https://resumable-upload.injaeryou.dev/operations/locks/)**
 
 **`SQLiteStorage`**: `db_path` (기본값 `uploads.db`), `upload_dir` (기본값 `uploads`) — 업로드별 락으로 스레드 안전; `fcntl.flock`으로 프로세스 안전
 
@@ -270,7 +270,7 @@ final_url = client.create_final_upload(
 
 ## 🔍 TUS 프로토콜 준수
 
-[TUS 프로토콜 v1.0.0](https://tus.io/protocols/resumable-upload.html) 구현. 전체 준수 현황: **[TUS Compliance](https://injaeryou.github.io/resumable-upload/compliance/)**.
+[TUS 프로토콜 v1.0.0](https://tus.io/protocols/resumable-upload.html) 구현. 전체 준수 현황: **[TUS Compliance](https://resumable-upload.injaeryou.dev/compliance/)**.
 
 ### 확장 기능
 
@@ -286,7 +286,7 @@ final_url = client.create_final_upload(
 | **concatenation** | ✅ 구현됨 (SQLite / S3 / GCS / Azure) |
 | **concatenation-unfinished** | ✅ 구현됨 (SQLite) |
 
-> **참고:** 세션 간 재개를 위한 내부 파일 지문(fingerprint)은 **SHA-256**을 사용하며, TUS 프로토콜과는 무관합니다. 헤더별 상세 내역: **[준수 매트릭스](https://injaeryou.github.io/resumable-upload/compliance/)**.
+> **참고:** 세션 간 재개를 위한 내부 파일 지문(fingerprint)은 **SHA-256**을 사용하며, TUS 프로토콜과는 무관합니다. 헤더별 상세 내역: **[준수 매트릭스](https://resumable-upload.injaeryou.dev/compliance/)**.
 
 ### 표준 외 지원
 
@@ -336,12 +336,12 @@ tusd는 클라이언트 바이너리를 제공하지 않으므로(서버 전용)
 
 ## 📖 문서
 
-- **문서 사이트**: [injaeryou.github.io/resumable-upload](https://injaeryou.github.io/resumable-upload/)
+- **문서 사이트**: [resumable-upload.injaeryou.dev](https://resumable-upload.injaeryou.dev/)
 - **English README**: [README.md](https://github.com/injaeryou/resumable-upload/blob/main/README.md)
 - **한국어 README**: [README.ko.md](https://github.com/injaeryou/resumable-upload/blob/main/README.ko.md)
-- **고급 사용법**: [advanced-usage/retry](https://injaeryou.github.io/resumable-upload/advanced-usage/retry/)
-- **전체 API 참조**: [api-reference/client](https://injaeryou.github.io/resumable-upload/api-reference/client/)
-- **TUS 프로토콜 준수**: [compliance](https://injaeryou.github.io/resumable-upload/compliance/)
+- **고급 사용법**: [advanced-usage/retry](https://resumable-upload.injaeryou.dev/advanced-usage/retry/)
+- **전체 API 참조**: [api-reference/client](https://resumable-upload.injaeryou.dev/api-reference/client/)
+- **TUS 프로토콜 준수**: [compliance](https://resumable-upload.injaeryou.dev/compliance/)
 
 ## 🤝 기여하기
 
@@ -358,5 +358,5 @@ MIT License - 자세한 내용은 [LICENSE](LICENSE) 파일을 참조하세요.
 ## 📞 지원
 
 - 📫 Issues: [GitHub Issues](https://github.com/injaeryou/resumable-upload/issues)
-- 📖 Documentation: [injaeryou.github.io/resumable-upload](https://injaeryou.github.io/resumable-upload/)
+- 📖 Documentation: [resumable-upload.injaeryou.dev](https://resumable-upload.injaeryou.dev/)
 - 🌟 GitHub에서 스타를 눌러주세요!
