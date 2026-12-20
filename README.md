@@ -334,6 +334,7 @@ make test
 
 # Or use Makefile for convenience
 make lint              # Run linting
+make fix               # Apply lint fixes, then format
 make format            # Format code
 make test-minimal      # Run minimal tests
 make test              # Run all tests
