@@ -1,3 +1,7 @@
+---
+description: "Chunk-by-chunk control over TUS uploads with the low-level Uploader class."
+---
+
 # Low-Level Uploader
 
 `Uploader` gives you chunk-by-chunk control over the upload process.

@@ -1,3 +1,7 @@
+---
+description: "Serialize concurrent PATCH and DELETE on the same upload with in-memory or Redis distributed locks for multi-instance TUS servers."
+---
+
 # Distributed Locks
 
 Concurrent PATCH/DELETE on the same upload must not interleave — two racing PATCHes at the same offset can otherwise write chunk bytes and advance the offset out of order and corrupt the committed data. `LockBackend` serializes those writes per `upload_id`.

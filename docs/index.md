@@ -1,3 +1,7 @@
+---
+description: "Python TUS resumable upload protocol v1.0.0: server and client in one package, zero runtime dependencies, with Flask, FastAPI, Django and S3/GCS/Azure support."
+---
+
 # Resumable Upload
 
 A Python implementation of the [TUS resumable upload protocol](https://tus.io/) v1.0.0 — server and client in one package, with zero runtime dependencies for the core path.

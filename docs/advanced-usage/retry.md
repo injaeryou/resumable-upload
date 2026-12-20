@@ -1,3 +1,7 @@
+---
+description: "Automatic chunk retry with exponential backoff, progress tracking and exception handling for the Python TUS client."
+---
+
 # Retry & Error Handling
 
 ## Automatic Retry

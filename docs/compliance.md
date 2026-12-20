@@ -1,3 +1,7 @@
+---
+description: "TUS resumable upload protocol v1.0.0 compliance matrix: supported extensions, headers and status codes."
+---
+
 # TUS Protocol Compliance
 
 Compliance status against the [TUS resumable upload protocol v1.0.0](https://tus.io/protocols/resumable-upload.html).

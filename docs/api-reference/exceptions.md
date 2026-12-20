@@ -1,3 +1,7 @@
+---
+description: "API reference for TUS exceptions (TusCommunicationError, TusUploadFailed, TusHookError) and file fingerprinting."
+---
+
 # Exceptions & Utilities
 
 ## Exceptions

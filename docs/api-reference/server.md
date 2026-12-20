@@ -1,3 +1,7 @@
+---
+description: "API reference for TusServer, the Python TUS 1.0.0 resumable upload server: options, hooks and request handling."
+---
+
 # Server
 
 ## TusServer

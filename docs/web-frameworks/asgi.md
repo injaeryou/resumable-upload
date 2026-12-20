@@ -1,3 +1,7 @@
+---
+description: "Mount the Python TUS server on any ASGI framework (FastAPI, Starlette, Quart) with TusASGIApp."
+---
+
 # ASGI (FastAPI / Starlette / Quart / …)
 
 `TusASGIApp` is a generic ASGI adapter that awaits `TusServer.handle_request_async`. Sync-only `Storage` backends inherit `asyncio.to_thread`-based defaults on the `Storage` ABC, so the event loop stays free with no async rewrite required. True-async backends (see [Storage › Async-native backends](../api-reference/storage.md#async-native-backends)) plug in by overriding the specific `*_async` methods they have non-blocking implementations for.

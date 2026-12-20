@@ -1,3 +1,7 @@
+---
+description: "API reference for TusClient, Uploader and AsyncTusClient, the sync and async Python TUS upload clients."
+---
+
 # Client
 
 ## TusClient

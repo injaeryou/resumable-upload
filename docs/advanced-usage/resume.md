@@ -1,3 +1,7 @@
+---
+description: "Resume interrupted TUS uploads in Python: resume by URL, cross-session resumability with URL storage, file streams and partial uploads."
+---
+
 # Resume & Partial Uploads
 
 ## Resume an Interrupted Upload
