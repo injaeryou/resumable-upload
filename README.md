@@ -246,19 +246,19 @@ final_url = client.create_final_upload(
 
 ## 🔧 Advanced Usage
 
-For detailed guides see the **[Advanced Usage section on the docs site](https://injaeryou.github.io/resumable-upload/advanced-usage/retry/)**:
+For detailed guides see the **[Advanced Usage section on the docs site](https://resumable-upload.injaeryou.dev/advanced-usage/retry/)**:
 
-- Automatic retry with exponential backoff and `on_should_retry` gating — [Retry & Error Handling](https://injaeryou.github.io/resumable-upload/advanced-usage/retry/)
-- Resume interrupted uploads (in-session and cross-session) — [Resume & Partial Uploads](https://injaeryou.github.io/resumable-upload/advanced-usage/resume/)
-- Concatenation extension and `parallel_uploads=N` — [Concatenation & Parallel Uploads](https://injaeryou.github.io/resumable-upload/advanced-usage/concatenation/)
-- Tracing and retry hooks — [Observability & Retry Gating](https://injaeryou.github.io/resumable-upload/advanced-usage/observability/)
-- Low-level chunk control via `Uploader` + cancellation with `stop_event` — [Low-Level Uploader](https://injaeryou.github.io/resumable-upload/advanced-usage/uploader/)
-- Web framework integration: [Flask](https://injaeryou.github.io/resumable-upload/web-frameworks/flask/), [FastAPI](https://injaeryou.github.io/resumable-upload/web-frameworks/fastapi/), [Django](https://injaeryou.github.io/resumable-upload/web-frameworks/django/), [generic ASGI](https://injaeryou.github.io/resumable-upload/web-frameworks/asgi/)
-- Operations: [CLI](https://injaeryou.github.io/resumable-upload/operations/cli/), [Metrics](https://injaeryou.github.io/resumable-upload/operations/metrics/), [Distributed Locks](https://injaeryou.github.io/resumable-upload/operations/locks/)
+- Automatic retry with exponential backoff and `on_should_retry` gating — [Retry & Error Handling](https://resumable-upload.injaeryou.dev/advanced-usage/retry/)
+- Resume interrupted uploads (in-session and cross-session) — [Resume & Partial Uploads](https://resumable-upload.injaeryou.dev/advanced-usage/resume/)
+- Concatenation extension and `parallel_uploads=N` — [Concatenation & Parallel Uploads](https://resumable-upload.injaeryou.dev/advanced-usage/concatenation/)
+- Tracing and retry hooks — [Observability & Retry Gating](https://resumable-upload.injaeryou.dev/advanced-usage/observability/)
+- Low-level chunk control via `Uploader` + cancellation with `stop_event` — [Low-Level Uploader](https://resumable-upload.injaeryou.dev/advanced-usage/uploader/)
+- Web framework integration: [Flask](https://resumable-upload.injaeryou.dev/web-frameworks/flask/), [FastAPI](https://resumable-upload.injaeryou.dev/web-frameworks/fastapi/), [Django](https://resumable-upload.injaeryou.dev/web-frameworks/django/), [generic ASGI](https://resumable-upload.injaeryou.dev/web-frameworks/asgi/)
+- Operations: [CLI](https://resumable-upload.injaeryou.dev/operations/cli/), [Metrics](https://resumable-upload.injaeryou.dev/operations/metrics/), [Distributed Locks](https://resumable-upload.injaeryou.dev/operations/locks/)
 
 ## 📚 API Reference
 
-Full API documentation is available on the docs site: [Client](https://injaeryou.github.io/resumable-upload/api-reference/client/), [Server](https://injaeryou.github.io/resumable-upload/api-reference/server/), [Storage](https://injaeryou.github.io/resumable-upload/api-reference/storage/), [Exceptions & Utilities](https://injaeryou.github.io/resumable-upload/api-reference/exceptions/).
+Full API documentation is available on the docs site: [Client](https://resumable-upload.injaeryou.dev/api-reference/client/), [Server](https://resumable-upload.injaeryou.dev/api-reference/server/), [Storage](https://resumable-upload.injaeryou.dev/api-reference/storage/), [Exceptions & Utilities](https://resumable-upload.injaeryou.dev/api-reference/exceptions/).
 
 ### Quick Reference
 
@@ -273,11 +273,11 @@ Full API documentation is available on the docs site: [Client](https://injaeryou
 
 ### Key Parameters
 
-**`TusClient`**: `url`, `chunk_size` (default 1 MB), `checksum` (SHA1, default `True`), `max_retries` (default 3), `retry_delay` (default 1.0s, exponential backoff capped at 60s), `timeout` (default 30s), `store_url` / `url_storage` (cross-session resume), `verify_tls_cert`, `headers` — plus request hooks, PATCH-over-POST tunneling, request-ID injection, and more: **[client API reference](https://injaeryou.github.io/resumable-upload/api-reference/client/)**
+**`TusClient`**: `url`, `chunk_size` (default 1 MB), `checksum` (SHA1, default `True`), `max_retries` (default 3), `retry_delay` (default 1.0s, exponential backoff capped at 60s), `timeout` (default 30s), `store_url` / `url_storage` (cross-session resume), `verify_tls_cert`, `headers` — plus request hooks, PATCH-over-POST tunneling, request-ID injection, and more: **[client API reference](https://resumable-upload.injaeryou.dev/api-reference/client/)**
 
-**`TusServer`**: `storage`, `base_path` (default `/files`), `max_size`, `upload_expiry`, `cors_allow_origins`, `request_timeout` (default 30s — Slowloris protection) — plus proxy/`Location` config, CORS credentials, downloads, checksum trailers, feature toggles, and more: **[server API reference](https://injaeryou.github.io/resumable-upload/api-reference/server/)**
+**`TusServer`**: `storage`, `base_path` (default `/files`), `max_size`, `upload_expiry`, `cors_allow_origins`, `request_timeout` (default 30s — Slowloris protection) — plus proxy/`Location` config, CORS credentials, downloads, checksum trailers, feature toggles, and more: **[server API reference](https://resumable-upload.injaeryou.dev/api-reference/server/)**
 
-**`lock_backend`**: `TusServer` installs an in-process `InMemoryLockBackend` by default, so concurrent `PATCH`/`DELETE` on one upload are serialized within a process — beyond `lock_wait_seconds` (5s) the loser gets **`423 Locked`**. Multi-process or multi-node deployments must pass a `RedisLockBackend`; pass `lock_backend=None` to opt out, or use `TusServerCore`, which stays lock-free: **[lock backends](https://injaeryou.github.io/resumable-upload/operations/locks/)**
+**`lock_backend`**: `TusServer` installs an in-process `InMemoryLockBackend` by default, so concurrent `PATCH`/`DELETE` on one upload are serialized within a process — beyond `lock_wait_seconds` (5s) the loser gets **`423 Locked`**. Multi-process or multi-node deployments must pass a `RedisLockBackend`; pass `lock_backend=None` to opt out, or use `TusServerCore`, which stays lock-free: **[lock backends](https://resumable-upload.injaeryou.dev/operations/locks/)**
 
 **`SQLiteStorage`**: `db_path` (default `uploads.db`), `upload_dir` (default `uploads`) — thread-safe via per-upload lock; process-safe via `fcntl.flock`
 
@@ -285,7 +285,7 @@ Full API documentation is available on the docs site: [Client](https://injaeryou
 
 ## 🔍 TUS Protocol Compliance
 
-This library implements [TUS protocol v1.0.0](https://tus.io/protocols/resumable-upload.html). Full compliance details: **[TUS Compliance](https://injaeryou.github.io/resumable-upload/compliance/)**.
+This library implements [TUS protocol v1.0.0](https://tus.io/protocols/resumable-upload.html). Full compliance details: **[TUS Compliance](https://resumable-upload.injaeryou.dev/compliance/)**.
 
 ### Extensions
 
@@ -301,7 +301,7 @@ This library implements [TUS protocol v1.0.0](https://tus.io/protocols/resumable
 | **concatenation** | ✅ Implemented (SQLite / S3 / GCS / Azure) |
 | **concatenation-unfinished** | ✅ Implemented (SQLite) |
 
-> **Note:** the internal client-side fingerprint for cross-session resume uses **SHA-256** and is not part of the TUS protocol. Full header-by-header details: **[compliance matrix](https://injaeryou.github.io/resumable-upload/compliance/)**.
+> **Note:** the internal client-side fingerprint for cross-session resume uses **SHA-256** and is not part of the TUS protocol. Full header-by-header details: **[compliance matrix](https://resumable-upload.injaeryou.dev/compliance/)**.
 
 ### Non-standard but supported
 
@@ -363,12 +363,12 @@ those combinations are intentionally skipped.
 
 ## 📖 Documentation
 
-- **Docs site**: [injaeryou.github.io/resumable-upload](https://injaeryou.github.io/resumable-upload/)
+- **Docs site**: [resumable-upload.injaeryou.dev](https://resumable-upload.injaeryou.dev/)
 - **English README**: [README.md](https://github.com/injaeryou/resumable-upload/blob/main/README.md)
 - **한국어 README**: [README.ko.md](https://github.com/injaeryou/resumable-upload/blob/main/README.ko.md)
-- **Advanced Usage**: [advanced-usage/retry](https://injaeryou.github.io/resumable-upload/advanced-usage/retry/)
-- **Full API Reference**: [api-reference/client](https://injaeryou.github.io/resumable-upload/api-reference/client/)
-- **TUS Protocol Compliance**: [compliance](https://injaeryou.github.io/resumable-upload/compliance/)
+- **Advanced Usage**: [advanced-usage/retry](https://resumable-upload.injaeryou.dev/advanced-usage/retry/)
+- **Full API Reference**: [api-reference/client](https://resumable-upload.injaeryou.dev/api-reference/client/)
+- **TUS Protocol Compliance**: [compliance](https://resumable-upload.injaeryou.dev/compliance/)
 
 ## 🤝 Contributing
 
@@ -385,5 +385,5 @@ This library is inspired by the official [TUS Python client](https://github.com/
 ## 📞 Support
 
 - 📫 Issues: [GitHub Issues](https://github.com/injaeryou/resumable-upload/issues)
-- 📖 Documentation: [injaeryou.github.io/resumable-upload](https://injaeryou.github.io/resumable-upload/)
+- 📖 Documentation: [resumable-upload.injaeryou.dev](https://resumable-upload.injaeryou.dev/)
 - 🌟 Star us on GitHub!

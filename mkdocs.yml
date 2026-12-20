@@ -1,6 +1,6 @@
 site_name: Resumable Upload
 site_description: Python TUS resumable upload protocol — server and client
-site_url: https://injaeryou.github.io/resumable-upload/
+site_url: https://resumable-upload.injaeryou.dev/
 repo_url: https://github.com/injaeryou/resumable-upload
 repo_name: injaeryou/resumable-upload
 edit_uri: edit/main/docs/

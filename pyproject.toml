@@ -30,7 +30,7 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://github.com/injaeryou/resumable-upload"
-Documentation = "https://injaeryou.github.io/resumable-upload/"
+Documentation = "https://resumable-upload.injaeryou.dev/"
 Repository = "https://github.com/injaeryou/resumable-upload"
 Issues = "https://github.com/injaeryou/resumable-upload/issues"
 Changelog = "https://github.com/injaeryou/resumable-upload/releases"
