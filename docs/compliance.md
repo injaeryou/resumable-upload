@@ -38,6 +38,7 @@ Compliance status against the [TUS resumable upload protocol v1.0.0](https://tus
 | POST creates new upload, returns `201` + `Location` | ✅ | |
 | POST returns `400` on missing/invalid `Upload-Length` | ✅ | |
 | POST returns `400` on negative `Upload-Length` | ✅ | |
+| POST returns `400` if a creation-with-upload body exceeds `Upload-Length` | ✅ | Rejected before `on_upload_create` runs or anything is stored |
 | POST returns `413` when upload exceeds `Tus-Max-Size` | ✅ | |
 | POST returns `413` when an individual PATCH exceeds `max_chunk_size` | ✅ | Server-only knob |
 | HEAD returns `200` with `Upload-Offset` + `Upload-Length` | ✅ | `Upload-Length` omitted for deferred-length uploads until committed |
