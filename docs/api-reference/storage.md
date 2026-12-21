@@ -34,7 +34,7 @@ from resumable_upload import SQLiteStorage
 
 The cloud backends (`S3Storage`, `GCSStorage`, `AzureBlobStorage`) implement the same contract using the appropriate native primitive (multipart upload-part-copy, GCS `compose`, Azure block list). Partial uploads created by the client carry an `is_partial` flag; the server never fires `on_upload_complete` for partials individually — only for the final merged upload.
 
-`SQLiteStorage` and `S3Storage` also support `concatenation-unfinished`: with `allow_unfinished=True`, `concatenate_uploads()` accepts incomplete partials and returns `None` until the final is assembled. See [Concatenation & Parallel Uploads](../advanced-usage/concatenation.md#unfinished-concatenation-concatenation-unfinished).
+`SQLiteStorage`, `S3Storage` and `GCSStorage` also support `concatenation-unfinished`: with `allow_unfinished=True`, `concatenate_uploads()` accepts incomplete partials and returns `None` until the final is assembled. See [Concatenation & Parallel Uploads](../advanced-usage/concatenation.md#unfinished-concatenation-concatenation-unfinished).
 
 ### Deferred Length
 
@@ -162,6 +162,8 @@ storage = GCSStorage(
 ### How it Works
 
 Chunks are buffered and flushed as individual part blobs. On `complete_upload()`, parts are assembled using GCS `compose()` (handles the 32-object limit via hierarchical composition). For small files, a direct upload is used. Concatenation also uses `compose()`.
+
+While a final upload waits for unfinished partials, each partial has an empty marker object at `{prefix}/{partial_id}.pending/{final_id}`. Finding them requires the `storage.objects.list` permission.
 
 `update_offset_atomic()` writes the offset back with `if_generation_match`, so a concurrent writer on another node loses with `412` and gets `False` instead of silently overwriting the winner. Note that `write_chunk()` rewrites the same info object unconditionally, so the CAS only serializes the offset write itself — two PATCHes racing across processes still need a [lock backend](../operations/locks.md).
 

@@ -1,5 +1,6 @@
 """Tests for GCSStorage backend using mock GCS client."""
 
+import contextlib
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -13,47 +14,52 @@ class FakeBlob:
         self._bucket = bucket
         self.generation = generation
 
+    def _require_live(self):
+        """Raise NotFound unless the object (or this handle's generation) is live.
+
+        A handle from get_blob() is pinned to the generation it fetched (the
+        real media_link carries it), and so is one that has just written the
+        object. Without object versioning an overwrite retires that generation
+        and GCS answers 404 — model that, or the CAS race path stays untested.
+        """
+        from google.cloud.exceptions import NotFound
+
+        if self.name not in self._bucket._blobs:
+            raise NotFound(f"Blob {self.name} not found")
+        if self.generation not in (None, self._bucket._generations[self.name]):
+            raise NotFound(f"Blob {self.name} generation {self.generation} is gone")
+
     def upload_from_string(self, data, content_type=None, if_generation_match=None):
         if isinstance(data, str):
             data = data.encode()
         # Enforce the generation precondition so the CAS conflict path is testable.
+        # A deleted object has no generation, so any earlier one is stale.
         if if_generation_match is not None:
-            current = self._bucket._generations.get(self.name)
+            current = self._bucket._generations.get(self.name, 0)
             if current != if_generation_match:
                 from google.cloud.exceptions import PreconditionFailed
 
                 raise PreconditionFailed("generation mismatch")
-        self._bucket._blobs[self.name] = data
-        self._bucket._generations[self.name] = self._bucket._generations.get(self.name, 0) + 1
-        self.generation = self._bucket._generations[self.name]
+        self.generation = self._bucket._store(self.name, data)
 
     def download_as_bytes(self):
-        from google.cloud.exceptions import NotFound
-
-        if self.name not in self._bucket._blobs:
-            raise NotFound(f"Blob {self.name} not found")
-        # A handle from get_blob() is pinned to the generation it fetched (the
-        # real media_link carries it), so the download asks for that exact
-        # generation. Without object versioning an overwrite retires it and
-        # GCS answers 404 — model that, or the CAS race path stays untested.
-        if self.generation is not None and self.generation != self._bucket._generations.get(
-            self.name
-        ):
-            raise NotFound(f"Blob {self.name} generation {self.generation} is gone")
+        self._require_live()
         return self._bucket._blobs[self.name]
 
     def delete(self):
-        from google.cloud.exceptions import NotFound
-
-        if self.name not in self._bucket._blobs:
-            raise NotFound(f"Blob {self.name} not found")
+        self._require_live()
         del self._bucket._blobs[self.name]
+        del self._bucket._generations[self.name]
 
     def compose(self, sources):
-        combined = b""
+        from google.cloud.exceptions import BadRequest
+
+        if not 1 <= len(sources) <= 32:
+            raise BadRequest("compose takes between 1 and 32 source objects")
         for src in sources:
-            combined += self._bucket._blobs[src.name]
-        self._bucket._blobs[self.name] = combined
+            src._require_live()
+        combined = b"".join(self._bucket._blobs[src.name] for src in sources)
+        self.generation = self._bucket._store(self.name, combined)
 
 
 class FakeBucket:
@@ -63,6 +69,14 @@ class FakeBucket:
         self.name = name
         self._blobs: dict[str, bytes] = {}
         self._generations: dict[str, int] = {}
+        self._last_generation = 0
+
+    def _store(self, name: str, data: bytes) -> int:
+        # Generations are never reused, not even after a delete.
+        self._last_generation += 1
+        self._blobs[name] = data
+        self._generations[name] = self._last_generation
+        return self._last_generation
 
     def blob(self, name: str) -> FakeBlob:
         return FakeBlob(name, self)
@@ -72,10 +86,13 @@ class FakeBucket:
         # blob populated with its current generation.
         if name not in self._blobs:
             return None
-        return FakeBlob(name, self, generation=self._generations.get(name))
+        return FakeBlob(name, self, generation=self._generations[name])
 
     def copy_blob(self, source_blob, destination_bucket, destination_key):
-        destination_bucket._blobs[destination_key] = self._blobs[source_blob.name]
+        # Like the SDK, copy the live object: the handle's generation is ignored.
+        FakeBlob(source_blob.name, self)._require_live()
+        generation = destination_bucket._store(destination_key, self._blobs[source_blob.name])
+        return FakeBlob(destination_key, destination_bucket, generation=generation)
 
 
 class FakeGCSClient:
@@ -94,14 +111,14 @@ class FakeGCSClient:
         result = []
         for name in blob_names:
             if name.startswith(prefix):
-                blob = FakeBlob(name, bucket)
+                blob = FakeBlob(name, bucket, generation=bucket._generations[name])
                 result.append(blob)
         return result
 
 
 # We need to mock the google.cloud imports before importing GCSStorage
-@pytest.fixture(autouse=True)
-def mock_gcs_imports():
+@contextlib.contextmanager
+def mock_gcs_modules():
     """Mock google.cloud.storage and google.cloud.exceptions modules."""
     import types
 
@@ -112,9 +129,17 @@ def mock_gcs_imports():
     class PreconditionFailed(Exception):
         pass
 
+    class BadRequest(Exception):
+        pass
+
+    class Conflict(Exception):
+        pass
+
     exceptions_mod = types.ModuleType("google.cloud.exceptions")
     exceptions_mod.NotFound = NotFound
     exceptions_mod.PreconditionFailed = PreconditionFailed
+    exceptions_mod.BadRequest = BadRequest
+    exceptions_mod.Conflict = Conflict
 
     # Create mock google.cloud.storage module
     storage_mod = types.ModuleType("google.cloud.storage")
@@ -138,14 +163,20 @@ def mock_gcs_imports():
             "google.cloud.exceptions": exceptions_mod,
         }[mod_name]
 
-    yield NotFound
+    try:
+        yield
+    finally:
+        for mod_name, original in saved.items():
+            if original is None:
+                sys.modules.pop(mod_name, None)
+            else:
+                sys.modules[mod_name] = original
 
-    # Restore
-    for mod_name, original in saved.items():
-        if original is None:
-            sys.modules.pop(mod_name, None)
-        else:
-            sys.modules[mod_name] = original
+
+@pytest.fixture(autouse=True)
+def mock_gcs_imports():
+    with mock_gcs_modules():
+        yield
 
 
 TEST_BUCKET = "test-tus-uploads"
@@ -251,6 +282,20 @@ class TestGCSStorageWrite:
 
         assert storage.read_file("oneshot") == data
 
+    @pytest.mark.parametrize("parts", [33, 65])
+    def test_complete_upload_over_32_parts(self, storage, parts):
+        """More parts than one compose call takes, merged in order."""
+        data = b"".join(b"%010d" % i for i in range(parts))
+        storage.create_upload("many", len(data), {})
+        storage.write_chunk("many", 0, data)
+        storage.update_offset("many", len(data))
+        assert len(storage._list_keys("uploads/many.part.")) == parts
+
+        storage.complete_upload("many")
+
+        assert storage.read_file("many") == data
+        assert storage._list_keys("uploads/") == ["uploads/many", "uploads/many.info"]
+
 
 class TestGCSStorageDelete:
     def test_delete_upload(self, storage):
@@ -354,6 +399,69 @@ class TestGCSStorageOffset:
             bucket.get_blob = real_get_blob
         assert raced, "the rival write never interleaved; the test proved nothing"
         assert storage.get_upload("cas-early")["offset"] == 40
+
+    @pytest.mark.parametrize("error", ["PreconditionFailed", "Conflict"])
+    def test_update_offset_atomic_reports_rejected_write_as_lost(self, storage, monkeypatch, error):
+        """GCS answers 409, not 412, when it notices the rival mid-commit."""
+        import google.cloud.exceptions
+
+        storage.create_upload("cas-reject", 100, {})
+
+        def reject(*args, **kwargs):
+            raise getattr(google.cloud.exceptions, error)("lost")
+
+        monkeypatch.setattr(FakeBlob, "upload_from_string", reject)
+        assert storage.update_offset_atomic("cas-reject", 0, 50) is False
+
+    def test_race_before_the_read_is_lost_even_at_the_same_offset(
+        self, storage, gcs_client, monkeypatch
+    ):
+        storage.create_upload("cas-same", 100, {})
+        bucket = gcs_client.bucket(TEST_BUCKET)
+        real_get_blob = bucket.get_blob
+
+        def get_blob_then_let_rival_win(name):
+            blob = real_get_blob(name)
+            storage.write_chunk("cas-same", 0, b"rival")  # leaves the offset at 0
+            return blob
+
+        monkeypatch.setattr(bucket, "get_blob", get_blob_then_let_rival_win)
+        assert storage.update_offset_atomic("cas-same", 0, 5) is False
+
+    def test_versioned_read_survives_overwrite_before_the_read(
+        self, storage, gcs_client, monkeypatch
+    ):
+        """An info replaced mid-read still exists; it must not look missing."""
+        storage.create_upload("read-race", 100, {})
+        bucket = gcs_client.bucket(TEST_BUCKET)
+        real_get_blob = bucket.get_blob
+        raced = []
+
+        def get_blob_then_overwrite(name):
+            blob = real_get_blob(name)
+            if not raced:
+                raced.append(True)
+                storage.update_offset("read-race", 40)
+            return blob
+
+        monkeypatch.setattr(bucket, "get_blob", get_blob_then_overwrite)
+        info, version = storage._read_info_versioned("read-race")
+        assert raced
+        assert info["offset"] == 40
+        assert storage._write_info_if_unchanged("read-race", info, version) is True
+
+    def test_versioned_read_of_info_deleted_before_the_read(self, storage, gcs_client, monkeypatch):
+        storage.create_upload("read-gone", 100, {})
+        bucket = gcs_client.bucket(TEST_BUCKET)
+        real_get_blob = bucket.get_blob
+
+        def get_blob_then_delete(name):
+            blob = real_get_blob(name)
+            storage.delete_upload("read-gone")
+            return blob
+
+        monkeypatch.setattr(bucket, "get_blob", get_blob_then_delete)
+        assert storage._read_info_versioned("read-gone") is None
 
 
 # -- File info ---------------------------------------------------------------
