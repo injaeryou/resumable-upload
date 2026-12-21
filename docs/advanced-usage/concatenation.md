@@ -41,7 +41,7 @@ final_url = client.create_final_upload(
 )
 ```
 
-`create_partial_upload()` performs a complete upload of the given file and tags it `Upload-Concat: partial`. `create_final_upload()` issues a POST with `Upload-Concat: final;<url1> <url2> ...`; the server validates that every partial is fully uploaded and merges them in order.
+`create_partial_upload()` performs a complete upload of the given file and tags it `Upload-Concat: partial`. `create_final_upload()` issues a POST with `Upload-Concat: final;<url1> <url2> ...`; the server merges the partials in order. If some are still incomplete, any bundled backend answers `201` and the final stays pending until they complete (see [below](#unfinished-concatenation-concatenation-unfinished)); a backend without that extension answers `400`.
 
 ## Server-side semantics
 
@@ -52,12 +52,11 @@ final_url = client.create_final_upload(
     - SQLite: streamed file-system stitch
     - S3: `UploadPartCopy`
     - GCS: `compose()`
-    - Azure: block-list reuse
+    - Azure: each partial is downloaded and re-staged as one block, then `commit_block_list()`
 
 ## Unfinished concatenation (`concatenation-unfinished`)
 
-On backends that support it (SQLite, S3, GCS), a final upload may be POSTed **while
-its partials are still uploading**:
+A final upload may be POSTed **while its partials are still uploading**:
 
 - `POST` with `Upload-Concat: final;<urls>` over incomplete partials returns
   `201` with a `Location` but **no** `Upload-Offset` / `Upload-Length` — the
@@ -74,8 +73,8 @@ its partials are still uploading**:
 
 The extension token `concatenation-unfinished` is advertised in
 `Tus-Extension` only when the storage backend sets
-`supports_unfinished_concat = True`. Azure keeps the strict behavior (`400`
-on incomplete partials) for now.
+`supports_unfinished_concat = True`. All four bundled backends do; a third-party
+backend that does not opt in answers `400` on incomplete partials.
 
 ### S3 requirements
 
@@ -99,6 +98,20 @@ on incomplete partials) for now.
   for the same reason as `s3:ListBucket` above. This also applies to strict
   concatenation and the client's `parallel_uploads`, which worked without the
   permission in earlier versions. The S3 size limits do not apply.
+
+### Azure requirements
+
+- The credentials need permission to list blobs in the container for partial
+  uploads, for the same reason as `s3:ListBucket` above. With a SAS, that is the
+  List (`l`) permission on the container; with Microsoft Entra ID, the
+  `Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read` action.
+  Strict concatenation and the client's `parallel_uploads` need the permission
+  too; in earlier versions they worked without it.
+- No partial may be larger than 4,000 MiB, the most Azure accepts in one block. A
+  final over a partial with a larger declared length is rejected with `400`. A
+  deferred-length partial is accepted, but if it grows past 4,000 MiB the final
+  can never be assembled and stays pending.
+- The server reads each partial into memory whole while merging.
 
 ## Examples
 

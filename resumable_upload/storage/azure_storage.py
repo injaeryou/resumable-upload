@@ -9,13 +9,11 @@ Requires azure-storage-blob: pip install resumable-upload[azure]
 import base64
 import contextlib
 import json
-import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from resumable_upload.storage._concat import UnfinishedConcatMixin
 from resumable_upload.storage.base import Storage
-
-logger = logging.getLogger(__name__)
 
 try:
     from azure.core import MatchConditions
@@ -28,7 +26,7 @@ except ImportError as e:
     ) from e
 
 
-class AzureBlobStorage(Storage):
+class AzureBlobStorage(UnfinishedConcatMixin, Storage):
     """Azure Blob Storage backend using staged blocks.
 
     Each TUS upload maps to:
@@ -38,9 +36,14 @@ class AzureBlobStorage(Storage):
 
     After complete_upload() is called, the final blob lives at:
     - {prefix}/{upload_id}
+
+    While a final upload waits for its partials, each partial also has:
+    - {prefix}/{partial_id}.pending/{final_id} — empty marker blob
     """
 
     _MIN_PART_SIZE = 5 * 1024 * 1024
+    # Azure accepts at most 4,000 MiB per block.
+    _MAX_BLOCK_SIZE = 4000 * 1024**2
 
     def __init__(
         self,
@@ -59,6 +62,7 @@ class AzureBlobStorage(Storage):
             prefix: Key prefix for all blobs (no trailing slash)
             part_size: Target block size for staged uploads (default 8MB)
         """
+        super().__init__()
         if container_client is not None:
             self.container_client = container_client
         elif connection_string:
@@ -88,6 +92,10 @@ class AzureBlobStorage(Storage):
 
     def _object_key(self, upload_id: str) -> str:
         parts = [self.prefix, upload_id]
+        return "/".join(p for p in parts if p)
+
+    def _pending_prefix(self, partial_id: str) -> str:
+        parts = [self.prefix, f"{partial_id}.pending/"]
         return "/".join(p for p in parts if p)
 
     @staticmethod
@@ -134,6 +142,30 @@ class AzureBlobStorage(Storage):
             json.dumps(info).encode(),
             content_type="application/json",
         )
+
+    def _read_info_versioned(self, upload_id: str) -> tuple[dict, str] | None:
+        # The ETag comes with the content, so the two cannot mismatch.
+        try:
+            downloader = self._get_blob_client(self._info_key(upload_id)).download_blob()
+            return json.loads(downloader.readall()), downloader.properties.etag
+        except ResourceNotFoundError:
+            return None
+
+    def _write_info_if_unchanged(self, upload_id: str, info: dict, version: str) -> bool:
+        from azure.storage.blob import ContentSettings
+
+        blob = self._get_blob_client(self._info_key(upload_id))
+        try:
+            blob.upload_blob(
+                json.dumps(info).encode(),
+                overwrite=True,
+                content_settings=ContentSettings(content_type="application/json"),
+                etag=version,
+                match_condition=MatchConditions.IfNotModified,
+            )
+        except (ResourceModifiedError, ResourceNotFoundError):
+            return False
+        return True
 
     # -- Storage ABC implementation ------------------------------------------
 
@@ -211,29 +243,14 @@ class AzureBlobStorage(Storage):
         # LockBackend is what serializes that pair. Folding the chunk write and
         # the offset commit into a single conditional write would remove the
         # need for one.
-        from azure.storage.blob import ContentSettings
-
-        blob = self._get_blob_client(self._info_key(upload_id))
-        try:
-            downloader = blob.download_blob()
-            etag = downloader.properties.etag
-            info = json.loads(downloader.readall())
-        except ResourceNotFoundError:
+        found = self._read_info_versioned(upload_id)
+        if found is None:
             return False
+        info, version = found
         if info["offset"] != expected_offset:
             return False
         info["offset"] = new_offset
-        try:
-            blob.upload_blob(
-                json.dumps(info).encode(),
-                overwrite=True,
-                content_settings=ContentSettings(content_type="application/json"),
-                etag=etag,
-                match_condition=MatchConditions.IfNotModified,
-            )
-        except ResourceModifiedError:
-            return False
-        return True
+        return self._write_info_if_unchanged(upload_id, info, version)
 
     def delete_upload(self, upload_id: str) -> None:
         info = self._read_info(upload_id)
@@ -252,6 +269,9 @@ class AzureBlobStorage(Storage):
         ]:
             with contextlib.suppress(ResourceNotFoundError):
                 self._delete_blob(key)
+
+        if info and info.get("concat_partial_ids") and not info.get("completed"):
+            self._drop_pending_markers(upload_id, info)
 
     def write_chunk(self, upload_id: str, offset: int, data: bytes) -> None:
         info = self._read_info(upload_id)
@@ -391,66 +411,53 @@ class AzureBlobStorage(Storage):
             self.delete_upload(upload_id)
         return len(expired_ids)
 
-    def concatenate_uploads(
-        self,
-        final_id: str,
-        partial_ids: list[str],
-        metadata: dict[str, str],
-        *,
-        expires_at: datetime | None = None,
-    ) -> int:
-        """Merge partial uploads into a final Azure blob via block staging.
+    # -- Concatenation primitives (see UnfinishedConcatMixin) ----------------
 
-        For each partial this downloads the blob data, stages it as a block
-        on the final blob, then commits the block list. Data transits through
-        the client; for large files a ``put_block_from_url`` variant would
-        avoid that round-trip but requires SAS URLs so is left for later.
+    def _put_marker(self, key: str) -> None:
+        self._upload_blob(key, b"")
+
+    def _list_keys(self, prefix: str) -> list[str]:
+        return [blob.name for blob in self.container_client.list_blobs(name_starts_with=prefix)]
+
+    def _delete_key(self, key: str) -> None:
+        with contextlib.suppress(ResourceNotFoundError):
+            self._delete_blob(key)
+
+    def _final_info_extra(self) -> dict:
+        return {"blocks": [], "buffer_size": 0}
+
+    def _check_mergeable(self, partials: list[dict]) -> None:
+        """Reject partials too large to be staged as one block each.
+
+        Splitting them would tie block ids to a configurable size, so two
+        differently configured assemblers could mix each other's blocks.
         """
-        from azure.storage.blob import BlobBlock
+        for p in partials:
+            length = p["upload_length"]
+            if length is not None and length > self._MAX_BLOCK_SIZE:
+                raise ValueError(
+                    f"partial upload {p['upload_id']} is larger than 4,000 MiB, "
+                    "the most Azure accepts in one block of a final upload"
+                )
 
-        partials = []
-        for pid in partial_ids:
-            p = self.get_upload(pid)
-            if p is None:
-                raise ValueError(f"partial upload not found: {pid}")
-            if not p.get("is_partial"):
-                raise ValueError(f"upload {pid} is not a partial upload")
-            if p["offset"] != p["upload_length"]:
-                raise ValueError(f"partial upload {pid} is not complete")
-            partials.append(p)
+    def _merge_partials(self, final_id: str, partials: list[dict]) -> None:
+        """Merge partials by staging each one as a block of the final blob.
 
-        total_length = sum(p["upload_length"] for p in partials)
+        Data transits through the server; a ``put_block_from_url`` variant
+        would avoid that round-trip but requires SAS URLs so is left for later.
+        """
         final_blob = self._get_blob_client(self._object_key(final_id))
 
+        # Block ids depend only on the partial's position. A rival's commit
+        # discards our staged blocks, but the same ids then resolve to its
+        # committed blocks, which hold the same bytes. If the final was deleted
+        # since, they resolve to nothing and the commit fails.
         block_list: list[BlobBlock] = []
-        for idx, p in enumerate(partials):
-            src_data = self._download_blob(self._object_key(p["upload_id"]))
-            block_id = self._make_block_id(idx + 1)
-            final_blob.stage_block(block_id, src_data)
+        for number, p in enumerate(partials, start=1):
+            if p["upload_length"] == 0:
+                continue  # Azure may refuse an empty block
+            block_id = self._make_block_id(number)
+            final_blob.stage_block(block_id, self._download_blob(self._object_key(p["upload_id"])))
             block_list.append(BlobBlock(block_id=block_id))
 
         final_blob.commit_block_list(block_list)
-
-        self._write_info(
-            final_id,
-            {
-                "upload_id": final_id,
-                "upload_length": total_length,
-                "offset": total_length,
-                "metadata": metadata,
-                "created_at": datetime.now(UTC).isoformat(),
-                "expires_at": expires_at.isoformat() if expires_at else None,
-                "completed": True,
-                "is_partial": False,
-                "concat_partial_ids": partial_ids,
-                "blocks": [],
-                "buffer_size": 0,
-            },
-        )
-        logger.info(
-            "Azure concatenate_uploads: merged %s partials into %s (%s bytes)",
-            len(partials),
-            final_id,
-            total_length,
-        )
-        return total_length

@@ -96,7 +96,7 @@ Create and fully upload one partial upload (TUS `concatenation` extension). Pair
 client.create_final_upload(partial_urls: list[str], metadata={}) -> str
 ```
 
-Create a final upload that concatenates the given partial upload URLs (in order) into a single completed upload. All partials must already be fully uploaded; the server returns `400` if any are incomplete.
+Create a final upload that concatenates the given partial upload URLs (in order) into a single upload. If any partial is still incomplete, a server with the `concatenation-unfinished` extension (every bundled storage backend supports it) accepts the request and the final upload stays pending until they complete; a server without it returns `400`.
 
 #### `create_deferred_upload`
 

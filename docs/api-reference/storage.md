@@ -34,7 +34,7 @@ from resumable_upload import SQLiteStorage
 
 The cloud backends (`S3Storage`, `GCSStorage`, `AzureBlobStorage`) implement the same contract using the appropriate native primitive (multipart upload-part-copy, GCS `compose`, Azure block list). Partial uploads created by the client carry an `is_partial` flag; the server never fires `on_upload_complete` for partials individually — only for the final merged upload.
 
-`SQLiteStorage`, `S3Storage` and `GCSStorage` also support `concatenation-unfinished`: with `allow_unfinished=True`, `concatenate_uploads()` accepts incomplete partials and returns `None` until the final is assembled. See [Concatenation & Parallel Uploads](../advanced-usage/concatenation.md#unfinished-concatenation-concatenation-unfinished).
+All four backends also support `concatenation-unfinished`: with `allow_unfinished=True`, `concatenate_uploads()` accepts incomplete partials and returns `None` until the final is assembled. See [Concatenation & Parallel Uploads](../advanced-usage/concatenation.md#unfinished-concatenation-concatenation-unfinished).
 
 ### Deferred Length
 
@@ -124,7 +124,7 @@ Each upload maps to an S3 multipart upload. Chunks are buffered until `part_size
 
 For small files (all data fits in the buffer), a single `PutObject` is used instead.
 
-Concatenation is implemented via `UploadPartCopy` so partial-to-final merge happens entirely on the S3 side. Every partial except the last must be at least 5 MiB; otherwise `concatenate_uploads()` raises `ValueError` (`400`).
+Concatenation is implemented via `UploadPartCopy` so partial-to-final merge happens entirely on the S3 side. Every partial except the last must be at least 5 MiB, and no partial may be larger than 5 GiB; otherwise `concatenate_uploads()` raises `ValueError` (`400`).
 
 While a final upload waits for unfinished partials, each partial has an empty marker object at `{prefix}/{partial_id}.pending/{final_id}`. Finding them requires the `s3:ListBucket` permission.
 
@@ -205,7 +205,9 @@ storage = AzureBlobStorage(
 
 ### How it Works
 
-Chunks are buffered and staged as Azure blocks via `stage_block()`. On `complete_upload()`, all blocks are committed via `commit_block_list()` to form the final blob. For small files, a direct `upload_blob()` is used. Concatenation reuses the block-list mechanism — partials are committed by referencing their staged blocks in the final blob's block list.
+Chunks are buffered and staged as Azure blocks via `stage_block()`. On `complete_upload()`, all blocks are committed via `commit_block_list()` to form the final blob. For small files, a direct `upload_blob()` is used. Concatenation downloads each partial, stages it as one block of the final blob, and commits the block list, so the data passes through the server and each partial is held in memory whole. No partial may be larger than 4,000 MiB; otherwise `concatenate_uploads()` raises `ValueError` (`400`).
+
+While a final upload waits for unfinished partials, each partial has an empty marker blob at `{prefix}/{partial_id}.pending/{final_id}`. Finding them requires permission to list blobs in the container (List, `l`, on a SAS).
 
 `update_offset_atomic()` writes the offset back under `MatchConditions.IfNotModified` on the info blob's ETag, so a concurrent writer on another node loses and gets `False` instead of silently overwriting the winner. Note that `write_chunk()` rewrites the same info object unconditionally, so the CAS only serializes the offset write itself — two PATCHes racing across processes still need a [lock backend](../operations/locks.md).
 

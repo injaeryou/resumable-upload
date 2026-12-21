@@ -1,5 +1,6 @@
 """Tests for AzureBlobStorage backend using mock Azure client."""
 
+import contextlib
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -11,7 +12,6 @@ class FakeBlobClient:
     def __init__(self, container: "FakeContainerClient", name: str):
         self._container = container
         self.blob_name = name
-        self._staged_blocks: dict[str, bytes] = {}
 
     def upload_blob(
         self, data, overwrite=False, content_settings=None, etag=None, match_condition=None
@@ -19,16 +19,16 @@ class FakeBlobClient:
         if isinstance(data, str):
             data = data.encode()
         # Enforce the If-Match condition so the CAS conflict path is testable.
-        if match_condition is not None and etag is not None:
-            current = self._container._etags.get(self.blob_name)
-            if current is not None and etag != current:
-                from azure.core.exceptions import ResourceModifiedError
+        # A missing blob has no ETag, so it fails the condition too (412).
+        if match_condition is not None and etag != self._container._etags.get(self.blob_name):
+            from azure.core.exceptions import ResourceModifiedError
 
-                raise ResourceModifiedError("etag mismatch")
+            raise ResourceModifiedError("etag mismatch")
         self._container._blobs[self.blob_name] = data
         self._container._bump_etag(self.blob_name)
-        # Clear staged blocks on direct upload
-        self._staged_blocks.clear()
+        # Put Blob replaces the committed blocks and discards the uncommitted ones.
+        self._container._committed.pop(self.blob_name, None)
+        self._container._staged.pop(self.blob_name, None)
 
     def download_blob(self):
         from azure.core.exceptions import ResourceNotFoundError
@@ -58,22 +58,34 @@ class FakeBlobClient:
         if self.blob_name not in self._container._blobs:
             raise ResourceNotFoundError(f"Blob {self.blob_name} not found")
         del self._container._blobs[self.blob_name]
+        del self._container._etags[self.blob_name]
+        self._container._committed.pop(self.blob_name, None)
 
     def stage_block(self, block_id, data):
+        if not data:
+            from azure.core.exceptions import HttpResponseError
+
+            raise HttpResponseError("InvalidHeaderValue: Content-Length must not be 0")
         # Store staged block; also register in container's staged blocks for this blob
         if self.blob_name not in self._container._staged:
             self._container._staged[self.blob_name] = {}
         self._container._staged[self.blob_name][block_id] = data
 
     def commit_block_list(self, block_list):
-        # Assemble blob from staged blocks
-        staged = self._container._staged.get(self.blob_name, {})
-        combined = b""
-        for block in block_list:
-            block_id = block.block_id if hasattr(block, "block_id") else block["block_id"]
-            combined += staged[block_id]
-        self._container._blobs[self.blob_name] = combined
-        # Clear staged blocks
+        # A plain BlobBlock is "Latest": look it up in the uncommitted blocks,
+        # then in the ones the current blob was committed from.
+        latest = {
+            **self._container._committed.get(self.blob_name, {}),
+            **self._container._staged.get(self.blob_name, {}),
+        }
+        if any(block.id not in latest for block in block_list):
+            from azure.core.exceptions import HttpResponseError
+
+            raise HttpResponseError("InvalidBlockList")
+        self._container._blobs[self.blob_name] = b"".join(latest[b.id] for b in block_list)
+        self._container._bump_etag(self.blob_name)
+        self._container._committed[self.blob_name] = {b.id: latest[b.id] for b in block_list}
+        # A commit discards every uncommitted block, listed or not.
         self._container._staged.pop(self.blob_name, None)
 
 
@@ -91,6 +103,7 @@ class FakeContainerClient:
         self.container_name = name
         self._blobs: dict[str, bytes] = {}
         self._staged: dict[str, dict[str, bytes]] = {}
+        self._committed: dict[str, dict[str, bytes]] = {}
         self._blob_clients: dict[str, FakeBlobClient] = {}
         self._etags: dict[str, str] = {}
         self._etag_counter = 0
@@ -113,16 +126,19 @@ class FakeContainerClient:
 
 
 # Mock Azure imports before importing AzureBlobStorage
-@pytest.fixture(autouse=True)
-def mock_azure_imports():
+@contextlib.contextmanager
+def mock_azure_modules():
     """Mock azure.storage.blob and azure.core.exceptions modules."""
     import sys
     import types
 
-    class ResourceNotFoundError(Exception):
+    class HttpResponseError(Exception):
         pass
 
-    class ResourceModifiedError(Exception):
+    class ResourceNotFoundError(HttpResponseError):
+        pass
+
+    class ResourceModifiedError(HttpResponseError):
         pass
 
     class MatchConditions:
@@ -130,7 +146,7 @@ def mock_azure_imports():
 
     class BlobBlock:
         def __init__(self, block_id):
-            self.block_id = block_id
+            self.id = block_id
 
     class BlobServiceClient:
         @classmethod
@@ -149,6 +165,7 @@ def mock_azure_imports():
     core_mod = types.ModuleType("azure.core")
     core_mod.MatchConditions = MatchConditions
     core_exc_mod = types.ModuleType("azure.core.exceptions")
+    core_exc_mod.HttpResponseError = HttpResponseError
     core_exc_mod.ResourceNotFoundError = ResourceNotFoundError
     core_exc_mod.ResourceModifiedError = ResourceModifiedError
     storage_mod = types.ModuleType("azure.storage")
@@ -180,13 +197,20 @@ def mock_azure_imports():
     sys.modules["azure.storage"] = storage_mod
     sys.modules["azure.storage.blob"] = blob_mod
 
-    yield ResourceNotFoundError
+    try:
+        yield
+    finally:
+        for mod_name, original in saved.items():
+            if original is None:
+                sys.modules.pop(mod_name, None)
+            else:
+                sys.modules[mod_name] = original
 
-    for mod_name, original in saved.items():
-        if original is None:
-            sys.modules.pop(mod_name, None)
-        else:
-            sys.modules[mod_name] = original
+
+@pytest.fixture(autouse=True)
+def mock_azure_imports():
+    with mock_azure_modules():
+        yield
 
 
 TEST_CONTAINER = "test-tus-uploads"
@@ -366,6 +390,28 @@ class TestAzureStorageOffset:
             FakeBlobClient.download_blob = real_download
         assert raced, "the rival write never interleaved; the test proved nothing"
         assert storage.get_upload("cas-race")["offset"] == 40
+
+    def test_versioned_write_loses_to_delete(self, storage):
+        storage.create_upload("gone", 100, {})
+        info, version = storage._read_info_versioned("gone")
+        storage.delete_upload("gone")
+        assert storage._write_info_if_unchanged("gone", info, version) is False
+        assert storage.get_upload("gone") is None
+
+    @pytest.mark.parametrize("error", ["ResourceModifiedError", "ResourceNotFoundError"])
+    def test_update_offset_atomic_reports_rejected_write_as_lost(self, storage, monkeypatch, error):
+        import azure.core.exceptions
+
+        storage.create_upload("cas-reject", 100, {})
+
+        def reject(*args, **kwargs):
+            raise getattr(azure.core.exceptions, error)("lost")
+
+        monkeypatch.setattr(FakeBlobClient, "upload_blob", reject)
+        assert storage.update_offset_atomic("cas-reject", 0, 50) is False
+
+    def test_versioned_read_of_missing_info(self, storage):
+        assert storage._read_info_versioned("nonexistent") is None
 
 
 # -- File info ---------------------------------------------------------------
