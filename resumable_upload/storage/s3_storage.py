@@ -12,6 +12,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from resumable_upload.storage._concat import UnfinishedConcatMixin
 from resumable_upload.storage.base import Storage
 
 logger = logging.getLogger(__name__)
@@ -25,7 +26,7 @@ except ImportError as e:
     ) from e
 
 
-class S3Storage(Storage):
+class S3Storage(UnfinishedConcatMixin, Storage):
     """S3-backed storage using multipart uploads.
 
     Each TUS upload maps to:
@@ -35,10 +36,15 @@ class S3Storage(Storage):
 
     After complete_upload() is called, the final object lives at:
     - {prefix}/{upload_id}
+
+    While a final upload waits for its partials, each partial also has:
+    - {prefix}/{partial_id}.pending/{final_id} — empty marker object
     """
 
     # S3 requires each part (except the last) to be at least 5MB.
     _MIN_PART_SIZE = 5 * 1024 * 1024
+    # UploadPartCopy copies at most 5 GiB per part.
+    _MAX_COPY_SIZE = 5 * 1024**3
 
     def __init__(
         self,
@@ -56,6 +62,7 @@ class S3Storage(Storage):
             part_size: Target part size for multipart uploads (default 8MB).
                 Actual flush threshold is max(part_size, 5MB) to satisfy S3 constraints.
         """
+        super().__init__()
         self.bucket = bucket
         self.s3 = s3_client or boto3.client("s3")
         self.prefix = prefix.strip("/")
@@ -76,17 +83,24 @@ class S3Storage(Storage):
         parts = [self.prefix, upload_id]
         return "/".join(p for p in parts if p)
 
+    def _pending_prefix(self, partial_id: str) -> str:
+        parts = [self.prefix, f"{partial_id}.pending/"]
+        return "/".join(p for p in parts if p)
+
     # -- Info persistence ----------------------------------------------------
 
     def _read_info(self, upload_id: str) -> dict | None:
+        found = self._read_info_versioned(upload_id)
+        return found[0] if found else None
+
+    def _read_info_versioned(self, upload_id: str) -> tuple[dict, str] | None:
         try:
             resp = self.s3.get_object(Bucket=self.bucket, Key=self._info_key(upload_id))
-            result: dict = json.loads(resp["Body"].read())
-            return result
         except ClientError as e:
             if e.response["Error"]["Code"] == "NoSuchKey":
                 return None
             raise
+        return json.loads(resp["Body"].read()), resp["ETag"]
 
     def _write_info(self, upload_id: str, info: dict) -> None:
         self.s3.put_object(
@@ -95,6 +109,33 @@ class S3Storage(Storage):
             Body=json.dumps(info).encode(),
             ContentType="application/json",
         )
+
+    def _write_info_if_unchanged(self, upload_id: str, info: dict, version: str) -> bool:
+        try:
+            self.s3.put_object(
+                Bucket=self.bucket,
+                Key=self._info_key(upload_id),
+                Body=json.dumps(info).encode(),
+                ContentType="application/json",
+                IfMatch=version,
+            )
+        except ClientError as e:
+            # 412 is the stale-ETag answer. 409 ConditionalRequestConflict is
+            # the *concurrent* one: S3 documents it for a conditional PutObject
+            # that races another conditional write to the same key, and tells
+            # callers to re-fetch the ETag and retry. 404 means the info was
+            # deleted since it was read. All of them mean "we lost".
+            if e.response["Error"]["Code"] in (
+                "PreconditionFailed",
+                "412",
+                "ConditionalRequestConflict",
+                "409",
+                "NoSuchKey",
+                "404",
+            ):
+                return False
+            raise
+        return True
 
     # -- Storage ABC implementation ------------------------------------------
 
@@ -180,38 +221,14 @@ class S3Storage(Storage):
         # LockBackend is what serializes that pair. Folding the chunk write and
         # the offset commit into a single conditional write would remove the
         # need for one.
-        try:
-            resp = self.s3.get_object(Bucket=self.bucket, Key=self._info_key(upload_id))
-        except ClientError as e:
-            if e.response["Error"]["Code"] == "NoSuchKey":
-                return False
-            raise
-        info = json.loads(resp["Body"].read())
+        found = self._read_info_versioned(upload_id)
+        if found is None:
+            return False
+        info, version = found
         if info["offset"] != expected_offset:
             return False
         info["offset"] = new_offset
-        try:
-            self.s3.put_object(
-                Bucket=self.bucket,
-                Key=self._info_key(upload_id),
-                Body=json.dumps(info).encode(),
-                ContentType="application/json",
-                IfMatch=resp["ETag"],
-            )
-        except ClientError as e:
-            # 412 is the stale-ETag answer. 409 ConditionalRequestConflict is
-            # the *concurrent* one: S3 documents it for a conditional PutObject
-            # that races another conditional write to the same key, and tells
-            # callers to re-fetch the ETag and retry. Both mean "we lost".
-            if e.response["Error"]["Code"] in (
-                "PreconditionFailed",
-                "412",
-                "ConditionalRequestConflict",
-                "409",
-            ):
-                return False
-            raise
-        return True
+        return self._write_info_if_unchanged(upload_id, info, version)
 
     def delete_upload(self, upload_id: str) -> None:
         info = self._read_info(upload_id)
@@ -235,6 +252,9 @@ class S3Storage(Storage):
         ]:
             with contextlib.suppress(ClientError):
                 self.s3.delete_object(Bucket=self.bucket, Key=key)
+
+        if info and info.get("concat_partial_ids") and not info.get("completed"):
+            self._drop_pending_markers(upload_id, info)
 
     def write_chunk(self, upload_id: str, offset: int, data: bytes) -> None:
         info = self._read_info(upload_id)
@@ -412,34 +432,49 @@ class S3Storage(Storage):
             self.delete_upload(upload_id)
         return len(expired_ids)
 
-    def concatenate_uploads(
-        self,
-        final_id: str,
-        partial_ids: list[str],
-        metadata: dict[str, str],
-        *,
-        expires_at: datetime | None = None,
-    ) -> int:
-        """Merge partial uploads into a final S3 object via UploadPartCopy.
+    # -- Concatenation primitives (see UnfinishedConcatMixin) ----------------
 
-        S3 requires every non-last part to be at least 5 MiB. Partials smaller
-        than that must be the last in the list, otherwise S3 will reject the
-        CompleteMultipartUpload call. Callers that need small-partial
-        concatenation should merge client-side and upload the result as a
-        single object.
+    def _put_marker(self, key: str) -> None:
+        self.s3.put_object(Bucket=self.bucket, Key=key, Body=b"")
+
+    def _list_keys(self, prefix: str) -> list[str]:
+        paginator = self.s3.get_paginator("list_objects_v2")
+        return [
+            obj["Key"]
+            for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix)
+            for obj in page.get("Contents", [])
+        ]
+
+    def _delete_key(self, key: str) -> None:
+        self.s3.delete_object(Bucket=self.bucket, Key=key)
+
+    def _final_info_extra(self) -> dict:
+        return {"multipart_upload_id": None, "parts": [], "buffer_size": 0}
+
+    def _check_mergeable(self, partials: list[dict]) -> None:
+        """Reject partials S3 would refuse to merge.
+
+        Every part but the last must be at least 5 MiB and no part may exceed
+        5 GiB. Accepting other lengths (or a non-last one not yet known) could
+        leave a final that can never assemble.
         """
-        partials = []
-        for pid in partial_ids:
-            p = self.get_upload(pid)
-            if p is None:
-                raise ValueError(f"partial upload not found: {pid}")
-            if not p.get("is_partial"):
-                raise ValueError(f"upload {pid} is not a partial upload")
-            if p["offset"] != p["upload_length"]:
-                raise ValueError(f"partial upload {pid} is not complete")
-            partials.append(p)
+        for p in partials:
+            length = p["upload_length"]
+            if length is not None and length > self._MAX_COPY_SIZE:
+                raise ValueError(
+                    f"partial upload {p['upload_id']} is larger than 5 GiB, "
+                    "the most S3 can copy into a final upload"
+                )
+        for p in partials[:-1]:
+            length = p["upload_length"]
+            if length is None or length < self._MIN_PART_SIZE:
+                raise ValueError(
+                    f"partial upload {p['upload_id']} must declare a length of at least 5 MiB: "
+                    "S3 only allows the last partial to be smaller or deferred-length"
+                )
 
-        total_length = sum(p["upload_length"] for p in partials)
+    def _merge_partials(self, final_id: str, partials: list[dict]) -> None:
+        """Merge partials server-side via UploadPartCopy."""
         final_key = self._object_key(final_id)
 
         mpu = self.s3.create_multipart_upload(Bucket=self.bucket, Key=final_key)
@@ -477,28 +512,3 @@ class S3Storage(Storage):
                     UploadId=multipart_upload_id,
                 )
             raise
-
-        self._write_info(
-            final_id,
-            {
-                "upload_id": final_id,
-                "upload_length": total_length,
-                "offset": total_length,
-                "metadata": metadata,
-                "created_at": datetime.now(UTC).isoformat(),
-                "expires_at": expires_at.isoformat() if expires_at else None,
-                "completed": True,
-                "is_partial": False,
-                "concat_partial_ids": partial_ids,
-                "multipart_upload_id": None,
-                "parts": [],
-                "buffer_size": 0,
-            },
-        )
-        logger.info(
-            "S3 concatenate_uploads: merged %s partials into %s (%s bytes)",
-            len(partials),
-            final_id,
-            total_length,
-        )
-        return total_length

@@ -19,7 +19,7 @@ Compliance status against the [TUS resumable upload protocol v1.0.0](https://tus
 | **checksum-trailer** | ✅ Implemented (bundled transport) | `Upload-Checksum` accepted as an HTTP trailer on chunked requests. Trailer parsing is transport-level: the bundled `TusHTTPRequestHandler` (and the `resumable-upload serve` CLI) does it and merges the trailer into the headers before dispatch. Advertised only when `TusServer(supports_checksum_trailer=True)` — set it if your own transport does the same; ASGI/framework adapters don't yet. |
 | **expiration** | ✅ Implemented | `Upload-Expires` in POST / HEAD / PATCH responses (also propagated to final concatenated uploads); periodic server-side cleanup |
 | **concatenation** | ✅ Implemented | `Upload-Concat: partial` and `Upload-Concat: final;url1 url2 …`; supported by SQLite, S3, GCS, and Azure backends |
-| **concatenation-unfinished** | ✅ Implemented (SQLite) | POST `Upload-Concat: final;…` while partials are still in progress creates a *pending* final (201, no `Upload-Offset`/`Upload-Length`); assembly + `on_upload_complete` fire when the last partial completes. Advertised in `Tus-Extension` only when the storage backend sets `supports_unfinished_concat` (SQLite does; cloud backends not yet). PATCH on a pending final → `403`. |
+| **concatenation-unfinished** | ✅ Implemented (SQLite, S3) | POST `Upload-Concat: final;…` while partials are still in progress creates a *pending* final (201, no `Upload-Offset`/`Upload-Length`); assembly + `on_upload_complete` fire when the last partial completes. Advertised in `Tus-Extension` only when the storage backend sets `supports_unfinished_concat` (SQLite, S3; GCS and Azure not yet). PATCH on a pending final → `403`. |
 
 ## Version Negotiation
 
@@ -117,7 +117,7 @@ Feature-by-feature comparison against the most mature official implementations: 
 | **TUS extensions advertised** | ✅ 5: `creation`, `creation-with-upload`, `creation-defer-length`, `termination`, `concatenation` · ❌ `checksum` / `expiration` / `concatenation-unfinished` | ✅ 9: those 5 + `checksum`, `checksum-trailer`, `expiration`, `concatenation-unfinished` |
 | **Checksum verification** | ❌ none (no `Upload-Checksum` support at all) | ✅ sha1/sha256/sha512/md5, header or trailer, `460` on mismatch |
 | **Expiration** | ❌ no TTL/cleanup in the binary (external cleanup required) | ✅ `Upload-Expires` + periodic server-side cleanup, `410` on expired |
-| **Concatenation over unfinished partials** | ❌ | ✅ (SQLite backend) |
+| **Concatenation over unfinished partials** | ❌ | ✅ (SQLite, S3 backends) |
 | **Storage backends** | ✅ local disk · ✅ S3 (S3-compatible endpoint, transfer acceleration, part-size tuning, R2 quirks) · ✅ GCS · ✅ Azure (access tiers) | ✅ SQLite (zero-dep default) · ✅ S3 · ✅ GCS · ✅ Azure (via extras) · ❌ deep S3 tuning (no acceleration / part-size flags) |
 | **Locking** | ✅ file locker / in-memory · ✅ cooperative lock hand-off · ❌ distributed locker (sticky sessions required to scale out) | ✅ in-memory · ✅ Redis (distributed), `423` on contention · ✅ atomic offset CAS → `409` on concurrent PATCH |
 | **Hooks: mechanisms** | ✅ in-process (Go pkg) · ✅ out-of-process: file / HTTP / gRPC / plugin | ✅ in-process Python callables · ❌ out-of-process (embedded-library trade-off) |
@@ -166,7 +166,7 @@ Summary: ahead on **integrity** (checksum), **fingerprint strength**, TLS/mTLS, 
 
 | Status | Meaning | Trigger |
 |--------|---------|---------|
-| `400` | Bad Request | Missing/invalid header, negative offset, chunk overflow, oversized metadata, unsupported checksum algorithm, malformed `Upload-Concat`, partial referenced by a final that isn't complete |
+| `400` | Bad Request | Missing/invalid header, negative offset, chunk overflow, oversized metadata, unsupported checksum algorithm, malformed `Upload-Concat`, partial referenced by a final that isn't complete (backends without `concatenation-unfinished`), non-last partial below 5 MiB or deferred-length in a final on S3 |
 | `403` | Forbidden | PATCH on an already completed upload, or on a final upload still waiting on its partials. Also the default status of `TusHookError`. |
 | `404` | Not Found | Unknown upload ID |
 | `405` | Method Not Allowed | Client `DELETE` while `disable_termination=True` |
