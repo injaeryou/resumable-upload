@@ -85,6 +85,17 @@ class UnfinishedConcatMixin(Storage):
 
     # -- Storage API ---------------------------------------------------------
 
+    def mark_completion_started(self, upload_id: str) -> None:
+        info = self._read_info(upload_id)
+        if info is None:
+            return
+        info["completion_started"] = True
+        self._write_info(upload_id, info)
+
+    def completion_started(self, upload_id: str) -> bool:
+        info = self._read_info(upload_id)
+        return bool(info and info.get("completion_started"))
+
     def concatenate_uploads(
         self,
         final_id: str,

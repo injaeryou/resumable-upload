@@ -89,6 +89,19 @@ class Storage(ABC):
         """
         return True
 
+    def mark_completion_started(self, upload_id: str) -> None:  # noqa: B027
+        """Record that a PATCH passed its last chunk and is about to complete the upload.
+
+        The server calls this for partial uploads only, after
+        ``on_chunk_received`` returned without a veto. A HEAD retries a failed
+        :meth:`complete_upload` only for an upload with this record, so a
+        backend that keeps none (the default) never has completions retried.
+        """
+
+    def completion_started(self, upload_id: str) -> bool:
+        """Whether :meth:`mark_completion_started` was called for this upload."""
+        return False
+
     @abstractmethod
     def delete_upload(self, upload_id: str) -> None:
         """Delete an upload entry."""
@@ -245,6 +258,12 @@ class Storage(ABC):
 
     async def complete_upload_async(self, upload_id: str) -> bool:
         return await asyncio.to_thread(self.complete_upload, upload_id)
+
+    async def mark_completion_started_async(self, upload_id: str) -> None:
+        await asyncio.to_thread(self.mark_completion_started, upload_id)
+
+    async def completion_started_async(self, upload_id: str) -> bool:
+        return await asyncio.to_thread(self.completion_started, upload_id)
 
     async def delete_upload_async(self, upload_id: str) -> None:
         await asyncio.to_thread(self.delete_upload, upload_id)
