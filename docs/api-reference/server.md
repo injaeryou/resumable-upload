@@ -99,6 +99,8 @@ For out-of-band cancellation there is also `TusServer.terminate_upload(upload_id
 
 **Post-hooks** (`on_upload_complete`, `on_upload_terminate`) never affect the client response — exceptions are caught and logged.
 
+**Failed completion.** If the `PATCH` that stores an upload's last bytes fails in `complete_upload()`, the offset is already committed, and a resuming client (tus-js-client) sees `Upload-Offset == Upload-Length` and sends no further `PATCH`. The next `HEAD` therefore retries the completion and, only if that retry is the first completion, fires `on_upload_complete` (for a partial, assembles its pending finals instead; only the final fires the hook) and counts `tusd_uploads_finished_total`. A custom response returned by the hook cannot be sent on a `HEAD` and is dropped (logged at INFO); the `HEAD` answers as usual. The retry runs only when the `PATCH` recorded that `on_chunk_received` had passed the last chunk, so a vetoed chunk is never completed. It runs under the upload's lock: with `lock_backend=None`, or while another request holds the lock, the `HEAD` leaves the upload as it is. The default in-memory lock covers one process only; with several processes use a shared lock backend such as Redis. A chunk hook that runs longer than the lock TTL can overlap the retry, as it can overlap another `PATCH`. If the retry fails, that `HEAD` answers with an error, and so does each later `HEAD` until the storage fault is fixed.
+
 ```python
 from resumable_upload import TusServer, SQLiteStorage
 from resumable_upload.exceptions import TusHookError

@@ -447,6 +447,41 @@ class TestStalledPartialHeal:
 
     @pytest.mark.parametrize("use_async", [False, True])
     @pytest.mark.anyio
+    async def test_failed_patch_completion_of_plain_upload_is_healed_by_head(
+        self, server, backend, completed, monkeypatch, use_async
+    ):
+        status, headers, _ = server.handle_request(
+            "POST", "/files", _h(**{"Upload-Length": "3"}), b""
+        )
+        assert status == 201
+        location = headers["Location"]
+        uid = _id(location)
+        real_complete = type(backend).complete_upload
+        calls = []
+
+        def complete_once_failing(self, upload_id):
+            calls.append(upload_id)
+            if len(calls) == 1:
+                raise RuntimeError("simulated S3 outage")
+            return real_complete(self, upload_id)
+
+        monkeypatch.setattr(type(backend), "complete_upload", complete_once_failing)
+        with pytest.raises(RuntimeError):
+            _patch(server, location, b"abc")
+        assert backend.get_upload(uid)["offset"] == 3
+        assert not backend.get_upload(uid)["completed"]
+
+        status, headers = await self._head_either(server, location, use_async)
+
+        assert status == 200
+        assert headers["Upload-Offset"] == "3"
+        assert backend.get_upload(uid)["completed"]
+        assert completed == [uid]
+        await self._head_either(server, location, use_async)
+        assert completed == [uid]
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.anyio
     async def test_failed_retry_answers_head_with_error(
         self, server, backend, completed, monkeypatch, use_async
     ):
@@ -590,6 +625,26 @@ class TestStalledPartialHeal:
         assert backend.completion_started(P1) is False
         backend.mark_completion_started(P1)
         assert backend.completion_started(P1) is True
+
+    def test_completion_record_does_not_resurrect_a_deleted_upload(self, backend, monkeypatch):
+        _create(backend, P1, 3)
+        real = backend._read_info_versioned
+
+        deleted = []
+
+        def read_then_delete(upload_id):
+            found = real(upload_id)
+            if not deleted:
+                deleted.append(upload_id)
+                backend.delete_upload(upload_id)
+            return found
+
+        with monkeypatch.context() as patched:
+            patched.setattr(backend, "_read_info_versioned", read_then_delete)
+            backend.mark_completion_started(P1)
+
+        assert backend.get_upload(P1) is None
+        assert backend.completion_started(P1) is False
 
     def test_expired_partial_is_left_alone(self, server, backend, completed):
         past = datetime.now(UTC) - timedelta(minutes=1)
@@ -1245,8 +1300,9 @@ class TestAzureBlockList:
 def test_base_storage_keeps_no_completion_record(tmp_path):
     """A backend that does not record completions never has them retried."""
     from resumable_upload.storage import SQLiteStorage
+    from resumable_upload.storage.base import Storage
 
     storage = SQLiteStorage(db_path=str(tmp_path / "u.db"), upload_dir=str(tmp_path / "f"))
     storage.create_upload(P1, 3, {}, is_partial=True)
-    storage.mark_completion_started(P1)
-    assert storage.completion_started(P1) is False
+    Storage.mark_completion_started(storage, P1)
+    assert Storage.completion_started(storage, P1) is False

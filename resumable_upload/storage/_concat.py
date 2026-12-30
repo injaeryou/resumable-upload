@@ -86,11 +86,14 @@ class UnfinishedConcatMixin(Storage):
     # -- Storage API ---------------------------------------------------------
 
     def mark_completion_started(self, upload_id: str) -> None:
-        info = self._read_info(upload_id)
-        if info is None:
+        found = self._read_info_versioned(upload_id)
+        if found is None:
             return
+        info, version = found
         info["completion_started"] = True
-        self._write_info(upload_id, info)
+        # Conditional, so a DELETE in between (no lock backend) is not undone.
+        if not self._write_info_if_unchanged(upload_id, info, version):
+            logger.debug("Upload %s changed while recording its completion; skipped", upload_id)
 
     def completion_started(self, upload_id: str) -> bool:
         info = self._read_info(upload_id)
