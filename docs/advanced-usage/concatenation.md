@@ -47,7 +47,8 @@ final_url = client.create_final_upload(
 
 - Partials carry an `is_partial` flag in storage and are never delivered to `on_upload_complete` individually — only the merged final upload fires the hook.
 - `Upload-Expires` is applied to the final concatenated upload too, so the expiration extension covers merged objects just like ordinary uploads.
-- A partial whose last `PATCH` fails to complete it is retried like any other upload (see [Hooks](../api-reference/server.md#hooks)): the next `HEAD` on that partial, or on a pending final over it, retries the completion and assembles the finals waiting on it. If the retry fails again, that `HEAD` answers with an error, and so does each later `HEAD` until the storage fault is fixed. With `lock_backend=None`, or while another request holds the lock, the `HEAD` leaves the partial as it is.
+- A partial counts as finished only once it is completed, not when its offset reaches its length, on every bundled backend including SQLite: a final never assembles bytes a still-running `on_chunk_received` hook may veto.
+- A partial whose last `PATCH` fails to complete it is retried like any other upload (see [Hooks](../api-reference/server.md#hooks)): the next `HEAD` on that partial, or on a pending final over it, retries the completion and assembles the finals waiting on it. If the retry fails again, that `HEAD` answers with an error, and so does each later `HEAD` until the storage fault is fixed. With `lock_backend=None`, or while another request holds the lock, the `HEAD` leaves the partial as it is, so a partial whose completion failed keeps its finals pending.
 - All four bundled storage backends (SQLite, S3, GCS, Azure) implement `concatenate_uploads(...)` using their native primitives:
     - SQLite: streamed file-system stitch
     - S3: `UploadPartCopy`

@@ -4,13 +4,16 @@
 - a crash between the assembly claim and completion must be recoverable.
 """
 
+import asyncio
 import os
 import shutil
 import sqlite3
 import tempfile
+import threading
 
 import pytest
 
+from resumable_upload.exceptions import TusHookError
 from resumable_upload.server import TusServer
 from resumable_upload.storage import SQLiteStorage
 
@@ -147,3 +150,186 @@ class TestCrashSafeAssembly:
         assert headers["Upload-Offset"] == "6"
         assert headers["Upload-Length"] == "6"
         assert storage.read_file(final_id) == b"aaabbb"
+
+
+class _HookGate:
+    """A last-chunk ``on_chunk_received`` that parks, then vetoes.
+
+    ``in_hook`` is set once the PATCH has committed its offset and entered the
+    hook; the hook then waits on ``go`` (bounded, so a bug cannot hang the
+    suite) and raises ``TusHookError`` to veto the upload.
+    """
+
+    def __init__(self):
+        self.in_hook = threading.Event()
+        self.go = threading.Event()
+
+    def __call__(self, upload_id, offset, chunk_size):
+        self.in_hook.set()
+        self.go.wait(timeout=5)
+        raise TusHookError("vetoed", status_code=403)
+
+
+def _run_patch_in_thread(target):
+    result = {}
+
+    def run():
+        result["value"] = target()
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread, result
+
+
+class TestOnlyCompletedPartialsAssemble:
+    """A partial counts as finished once ``completed``, not at ``offset == length``.
+
+    PATCH commits the offset, then runs ``on_chunk_received`` (which may veto
+    and delete), then ``complete_upload``. Assembling in that window would
+    publish bytes the hook is about to reject.
+    """
+
+    def _setup(self, storage, completes):
+        gate = _HookGate()
+        server = TusServer(
+            storage=storage,
+            base_path="/files",
+            on_chunk_received=gate,
+            on_upload_complete=lambda uid, md, fi: completes.append(uid),
+        )
+        a = _create_partial(server, 3)
+        b = _create_partial(server, 3)
+        return server, gate, a, b
+
+    def test_head_on_pending_final_during_hook_does_not_assemble(self, storage):
+        completes = []
+        server, gate, a, b = self._setup(storage, completes)
+        # A completes without the veto gate: bypass the hook by writing through storage.
+        a_id = a.rsplit("/", 1)[1]
+        storage.write_chunk(a_id, 0, b"aaa")
+        storage.update_offset(a_id, 3)
+        storage.complete_upload(a_id)
+
+        status, headers, _ = server.handle_request(
+            "POST", "/files", _h(**{"Upload-Concat": f"final;{a} {b}"}), b""
+        )
+        assert status == 201
+        final = headers["Location"]
+
+        thread, result = _run_patch_in_thread(lambda: _patch(server, b, b"bbb"))
+        try:
+            assert gate.in_hook.wait(timeout=5)
+            status, headers, _ = server.handle_request("HEAD", final, _h(), b"")
+            assert status == 200
+            assert "Upload-Offset" not in headers
+            assert storage.get_upload(final.rsplit("/", 1)[1])["completed"] is False
+        finally:
+            gate.go.set()
+            thread.join(timeout=10)
+
+        assert result["value"] == 403
+        assert completes == []
+        assert storage.get_upload(final.rsplit("/", 1)[1])["completed"] is False
+
+    def test_async_head_on_pending_final_during_hook_does_not_assemble(self, storage):
+        completes = []
+        server, gate, a, b = self._setup(storage, completes)
+        a_id = a.rsplit("/", 1)[1]
+        storage.write_chunk(a_id, 0, b"aaa")
+        storage.update_offset(a_id, 3)
+        storage.complete_upload(a_id)
+
+        status, headers, _ = server.handle_request(
+            "POST", "/files", _h(**{"Upload-Concat": f"final;{a} {b}"}), b""
+        )
+        assert status == 201
+        final = headers["Location"]
+
+        def patch_async():
+            return asyncio.run(
+                server.handle_request_async(
+                    "PATCH",
+                    b,
+                    _h(
+                        **{
+                            "Upload-Offset": "0",
+                            "Content-Type": "application/offset+octet-stream",
+                        }
+                    ),
+                    b"bbb",
+                )
+            )
+
+        thread, result = _run_patch_in_thread(patch_async)
+        try:
+            assert gate.in_hook.wait(timeout=5)
+            status, headers, _ = asyncio.run(server.handle_request_async("HEAD", final, _h(), b""))
+            assert status == 200
+            assert "Upload-Offset" not in headers
+        finally:
+            gate.go.set()
+            thread.join(timeout=10)
+
+        assert result["value"][0] == 403
+        assert completes == []
+        assert storage.get_upload(final.rsplit("/", 1)[1])["completed"] is False
+
+    def test_strict_final_during_hook_is_rejected(self, storage):
+        completes = []
+        server, gate, a, b = self._setup(storage, completes)
+        a_id = a.rsplit("/", 1)[1]
+        storage.write_chunk(a_id, 0, b"aaa")
+        storage.update_offset(a_id, 3)
+        storage.complete_upload(a_id)
+
+        thread, _ = _run_patch_in_thread(lambda: _patch(server, b, b"bbb"))
+        try:
+            assert gate.in_hook.wait(timeout=5)
+            # SQLite advertises unfinished concat, so a plain POST would make a
+            # pending final; the storage-level strict call is what must refuse.
+            with pytest.raises(ValueError, match="is not complete"):
+                storage.concatenate_uploads(
+                    "strict-final", [a_id, b.rsplit("/", 1)[1]], {}, allow_unfinished=False
+                )
+        finally:
+            gate.go.set()
+            thread.join(timeout=10)
+        assert storage.get_upload("strict-final") is None
+        assert completes == []
+
+    def test_failed_completion_is_healed_by_head_on_final(self, storage, monkeypatch):
+        completes = []
+        server = TusServer(
+            storage=storage,
+            base_path="/files",
+            on_upload_complete=lambda uid, md, fi: completes.append(uid),
+        )
+        a = _create_partial(server, 3)
+        b = _create_partial(server, 3)
+        assert _patch(server, a, b"aaa") == 204
+        status, headers, _ = server.handle_request(
+            "POST", "/files", _h(**{"Upload-Concat": f"final;{a} {b}"}), b""
+        )
+        final = headers["Location"]
+
+        real = storage.complete_upload
+        state = {"n": 0}
+
+        def flaky(upload_id):
+            state["n"] += 1
+            if state["n"] == 1:
+                raise RuntimeError("simulated storage outage")
+            return real(upload_id)
+
+        monkeypatch.setattr(storage, "complete_upload", flaky)
+        with pytest.raises(RuntimeError):
+            _patch(server, b, b"bbb")  # offset commits, completion fails
+        final_id = final.rsplit("/", 1)[1]
+        assert storage.get_upload(b.rsplit("/", 1)[1])["completed"] is False
+        assert storage.get_upload(final_id)["completed"] is False
+
+        status, headers, _ = server.handle_request("HEAD", final, _h(), b"")
+        assert status == 200
+        assert headers["Upload-Offset"] == "6"
+        assert storage.read_file(final_id) == b"aaabbb"
+        assert completes == [final_id]

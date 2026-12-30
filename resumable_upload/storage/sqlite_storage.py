@@ -409,6 +409,19 @@ class SQLiteStorage(Storage):
         self.complete_upload(final_id)
         return total_length
 
+    @staticmethod
+    def _partial_ready(p: dict) -> bool:
+        """A partial is ready to assemble once completed, not at offset == length.
+
+        PATCH commits the offset before ``on_chunk_received`` (which may veto
+        and delete) and ``complete_upload`` run; the offset alone is not final.
+        """
+        return (
+            bool(p["completed"])
+            and p["upload_length"] is not None
+            and (p["offset"] == p["upload_length"])
+        )
+
     def concatenate_uploads(
         self,
         final_id: str,
@@ -435,7 +448,7 @@ class SQLiteStorage(Storage):
                 raise ValueError(f"partial upload not found: {pid}")
             if not p.get("is_partial"):
                 raise ValueError(f"upload {pid} is not a partial upload")
-            if p["offset"] != p["upload_length"]:
+            if not self._partial_ready(p):
                 if not allow_unfinished:
                     raise ValueError(f"partial upload {pid} is not complete")
                 incomplete = True
@@ -476,7 +489,7 @@ class SQLiteStorage(Storage):
         partials = []
         for pid in final["concat_partial_ids"]:
             p = self.get_upload(pid)
-            if p is None or p["upload_length"] is None or p["offset"] != p["upload_length"]:
+            if p is None or not self._partial_ready(p):
                 return None  # still pending (or a partial vanished)
             partials.append(p)
 
