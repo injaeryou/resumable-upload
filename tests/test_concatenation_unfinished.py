@@ -8,7 +8,9 @@ which point the server assembles the bytes and fires on_upload_complete.
 
 import os
 import shutil
+import sqlite3
 import tempfile
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -258,3 +260,90 @@ class TestUnfinishedAsync:
         status, head_headers, _ = await server.handle_request_async("HEAD", final_loc, _h(), b"")
         assert head_headers["Upload-Offset"] == "5"
         assert head_headers["Upload-Length"] == "5"
+
+
+class TestExpiredPendingFinal:
+    """An expired pending final is never assembled; it only answers 410."""
+
+    @staticmethod
+    def _expire(storage, upload_id: str) -> None:
+        past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+        conn = sqlite3.connect(storage.db_path)
+        try:
+            conn.execute("UPDATE uploads SET expires_at = ? WHERE upload_id = ?", (past, upload_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+    @staticmethod
+    async def _call(server, use_async: bool, method: str, path: str, headers: dict, body=b""):
+        if use_async:
+            return await server.handle_request_async(method, path, headers, body)
+        return server.handle_request(method, path, headers, body)
+
+    @pytest.fixture
+    def completed(self):
+        return []
+
+    @pytest.fixture
+    def server(self, storage, completed):
+        return TusServer(
+            storage=storage,
+            base_path="/files",
+            on_upload_complete=lambda uid, meta, info: completed.append(uid),
+        )
+
+    @staticmethod
+    def _patch_headers():
+        return _h(**{"Upload-Offset": "0", "Content-Type": "application/offset+octet-stream"})
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.anyio
+    async def test_patch_completing_last_partial_skips_expired_final(
+        self, server, storage, completed, use_async
+    ):
+        p = _create_partial(server, 5)
+        _, headers, _ = _post_final(server, [p])
+        final_id = headers["Location"].rsplit("/", 1)[1]
+        self._expire(storage, final_id)
+
+        status, _, _ = await self._call(
+            server, use_async, "PATCH", p, self._patch_headers(), b"hello"
+        )
+
+        assert status == 204
+        assert not storage.get_upload(final_id)["completed"]
+        assert completed == []
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.anyio
+    async def test_head_on_expired_final_answers_410_without_assembling(
+        self, server, storage, completed, use_async
+    ):
+        p = _create_partial(server, 5)
+        _, headers, _ = _post_final(server, [p])
+        final_loc = headers["Location"]
+        final_id = final_loc.rsplit("/", 1)[1]
+        self._expire(storage, final_id)
+        await self._call(server, use_async, "PATCH", p, self._patch_headers(), b"hello")
+
+        status, _, _ = await self._call(server, use_async, "HEAD", final_loc, _h())
+
+        assert status == 410
+        assert not storage.get_upload(final_id)["completed"]
+        assert completed == []
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.anyio
+    async def test_unexpired_final_still_assembles(self, server, storage, completed, use_async):
+        p = _create_partial(server, 5)
+        _, headers, _ = _post_final(server, [p])
+        final_id = headers["Location"].rsplit("/", 1)[1]
+
+        status, _, _ = await self._call(
+            server, use_async, "PATCH", p, self._patch_headers(), b"hello"
+        )
+
+        assert status == 204
+        assert storage.get_upload(final_id)["completed"]
+        assert completed == [final_id]

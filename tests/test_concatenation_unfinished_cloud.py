@@ -1306,3 +1306,62 @@ def test_base_storage_keeps_no_completion_record(tmp_path):
     storage.create_upload(P1, 3, {}, is_partial=True)
     Storage.mark_completion_started(storage, P1)
     assert Storage.completion_started(storage, P1) is False
+
+
+class TestExpiredPendingFinal:
+    """An expired pending final is never assembled; it only answers 410."""
+
+    @pytest.fixture
+    def completed(self):
+        return []
+
+    @pytest.fixture
+    def server(self, backend, completed):
+        return TusServer(
+            storage=backend,
+            base_path="/files",
+            on_upload_complete=lambda uid, meta, info: completed.append(uid),
+        )
+
+    @staticmethod
+    def _expire(backend, upload_id: str) -> None:
+        info = backend._read_info(upload_id)
+        info["expires_at"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+        backend._write_info(upload_id, info)
+
+    @staticmethod
+    async def _call(server, use_async: bool, method: str, path: str, headers: dict, body=b""):
+        if use_async:
+            return await server.handle_request_async(method, path, headers, body)
+        return server.handle_request(method, path, headers, body)
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.anyio
+    async def test_expired_final_is_not_assembled(self, server, backend, completed, use_async):
+        p = _create_partial(server, len(TAIL))
+        _, headers, _ = _post_final(server, [p])
+        final = headers["Location"]
+        self._expire(backend, _id(final))
+
+        status, _, _ = await self._call(server, use_async, "PATCH", p, _patch_headers(0), TAIL)
+        assert status == 204
+        assert not backend.get_upload(_id(final))["completed"]
+        assert completed == []
+
+        status, _, _ = await self._call(server, use_async, "HEAD", final, _h())
+        assert status == 410
+        assert not backend.get_upload(_id(final))["completed"]
+        assert completed == []
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.anyio
+    async def test_unexpired_final_still_assembles(self, server, backend, completed, use_async):
+        p = _create_partial(server, len(TAIL))
+        _, headers, _ = _post_final(server, [p])
+        final = headers["Location"]
+
+        status, _, _ = await self._call(server, use_async, "PATCH", p, _patch_headers(0), TAIL)
+
+        assert status == 204
+        assert backend.get_upload(_id(final))["completed"]
+        assert completed == [_id(final)]

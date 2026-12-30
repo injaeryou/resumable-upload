@@ -66,6 +66,8 @@ A final upload may be POSTed **while its partials are still uploading**:
 - The `PATCH` that completes the **last** partial assembles the final
   atomically (concurrent completions assemble exactly once) and fires
   `on_upload_complete` for the final at that moment.
+- An expired pending final is never assembled, even once its partials are
+  complete: `HEAD` answers `410` and `on_upload_complete` does not fire.
 - `PATCH` directly on a pending final returns `403`; `DELETE` works and leaves
   the partials untouched.
 - `Tus-Max-Size` is enforced both at final creation (declared lengths) and at
