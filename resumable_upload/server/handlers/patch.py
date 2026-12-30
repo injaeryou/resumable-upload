@@ -344,11 +344,12 @@ def handle_patch(
     )
 
     completion_result = None
-    if (
-        plan.effective_length is not None
-        and plan.new_offset >= plan.effective_length
-        and server.storage.complete_upload(upload_id)
-    ):
+    reached_end = plan.effective_length is not None and plan.new_offset >= plan.effective_length
+    if reached_end and upload.get("is_partial"):
+        # The chunk hook passed the last chunk: from here a HEAD may retry a
+        # failed completion (handlers/head.py).
+        server.storage.mark_completion_started(upload_id)
+    if reached_end and server.storage.complete_upload(upload_id):
         if server._metrics is not None:
             server._metrics.inc("tusd_uploads_finished_total")
         # Concatenation partials never fire on_upload_complete individually;
@@ -411,11 +412,12 @@ async def handle_patch_async(
     )
 
     completion_result = None
-    if (
-        plan.effective_length is not None
-        and plan.new_offset >= plan.effective_length
-        and await server.storage.complete_upload_async(upload_id)
-    ):
+    reached_end = plan.effective_length is not None and plan.new_offset >= plan.effective_length
+    if reached_end and upload.get("is_partial"):
+        # The chunk hook passed the last chunk: from here a HEAD may retry a
+        # failed completion (handlers/head.py).
+        await server.storage.mark_completion_started_async(upload_id)
+    if reached_end and await server.storage.complete_upload_async(upload_id):
         if server._metrics is not None:
             server._metrics.inc("tusd_uploads_finished_total")
         if server._on_upload_complete and not upload.get("is_partial"):

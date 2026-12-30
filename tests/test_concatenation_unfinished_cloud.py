@@ -8,10 +8,15 @@ from __future__ import annotations
 
 import importlib
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from resumable_upload.exceptions import TusHookError
+from resumable_upload.locks import InMemoryLockBackend
+from resumable_upload.metrics import MetricsRegistry
 from resumable_upload.server import TusServer
 from tests.test_storage_gcs import FakeBlob, FakeGCSClient, mock_gcs_modules
 
@@ -300,6 +305,288 @@ class TestServer:
         assert status == 200
         assert head["Upload-Offset"] == str(len(TAIL))
         assert head["Upload-Length"] == str(len(TAIL))
+
+
+class TestStalledPartialHeal:
+    """HEAD finishes a partial whose last PATCH failed in ``complete_upload``.
+
+    The offset is committed before ``complete_upload`` runs, so the client's
+    resume HEAD reads the partial as done and sends no more PATCHes. Cloud
+    assembly needs the partial completed, so without the heal the final
+    would stay pending for good.
+    """
+
+    U = "33333333-3333-3333-3333-333333333333"
+
+    @pytest.fixture
+    def completed(self):
+        return []
+
+    @pytest.fixture
+    def server(self, backend, completed):
+        return TusServer(
+            storage=backend,
+            base_path="/files",
+            metrics_registry=MetricsRegistry(),
+            on_upload_complete=lambda uid, meta, info: completed.append(uid),
+        )
+
+    @staticmethod
+    def _stall(backend) -> None:
+        """P1's last PATCH passed its chunk hook, then complete_upload failed."""
+        _create(backend, P1, 3)
+        _write(backend, P1, b"abc")
+        backend.mark_completion_started(P1)
+        assert backend.concatenate_uploads(FINAL, [P1], {}, allow_unfinished=True) is None
+
+    @staticmethod
+    async def _head_either(server, location: str, use_async: bool):
+        if use_async:
+            status, headers, _ = await server.handle_request_async("HEAD", location, _h(), b"")
+            return status, headers
+        return _head(server, location)
+
+    @staticmethod
+    def _finished(server) -> int:
+        for line in server._metrics.render().splitlines():
+            if line.startswith("tusd_uploads_finished_total "):
+                return int(line.split()[1])
+        return 0
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.anyio
+    async def test_head_on_partial_completes_it_and_assembles_final(
+        self, server, backend, completed, use_async
+    ):
+        self._stall(backend)
+
+        status, headers = await self._head_either(server, f"/files/{P1}", use_async)
+
+        assert status == 200
+        assert headers["Upload-Offset"] == "3"
+        assert backend.get_upload(P1)["completed"]
+        final = backend.get_upload(FINAL)
+        assert final["completed"]
+        assert final["upload_length"] == 3
+        assert completed == [FINAL]
+        # One for the partial, one for the assembled final; a later HEAD adds none.
+        assert self._finished(server) == 2
+        await self._head_either(server, f"/files/{P1}", use_async)
+        assert self._finished(server) == 2
+        assert completed == [FINAL]
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.anyio
+    async def test_head_on_pending_final_heals_its_partial(
+        self, server, backend, completed, use_async
+    ):
+        self._stall(backend)
+
+        status, headers = await self._head_either(server, f"/files/{FINAL}", use_async)
+
+        assert status == 200
+        assert headers["Upload-Offset"] == "3"
+        assert headers["Upload-Length"] == "3"
+        assert backend.get_upload(P1)["completed"]
+        assert completed == [FINAL]
+
+    def test_failed_patch_completion_is_healed_by_head(
+        self, server, backend, completed, monkeypatch
+    ):
+        p = _create_partial(server, 3)
+        status, headers, _ = _post_final(server, [p])
+        assert status == 201
+        final_id = _id(headers["Location"])
+        real_complete = type(backend).complete_upload
+        calls = []
+
+        def complete_once_failing(self, upload_id):
+            calls.append(upload_id)
+            if len(calls) == 1:
+                raise RuntimeError("simulated S3 outage")
+            return real_complete(self, upload_id)
+
+        monkeypatch.setattr(type(backend), "complete_upload", complete_once_failing)
+        with pytest.raises(RuntimeError):
+            _patch(server, p, b"abc")
+        assert backend.get_upload(_id(p))["offset"] == 3
+        assert not backend.get_upload(final_id)["completed"]
+
+        status, headers = _head(server, p)
+
+        assert status == 200
+        assert backend.get_upload(final_id)["completed"]
+        assert completed == [final_id]
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.anyio
+    async def test_failed_retry_answers_head_with_error(
+        self, server, backend, completed, monkeypatch, use_async
+    ):
+        self._stall(backend)
+
+        def failing(self, upload_id):
+            raise RuntimeError("simulated S3 outage")
+
+        monkeypatch.setattr(type(backend), "complete_upload", failing)
+
+        with pytest.raises(RuntimeError):
+            await self._head_either(server, f"/files/{P1}", use_async)
+        assert not backend.get_upload(FINAL)["completed"]
+        assert completed == []
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.anyio
+    async def test_no_heal_without_a_lock_backend(self, backend, completed, use_async):
+        # Without a lock, HEAD cannot tell a failed completion from one still running.
+        server = TusServer(storage=backend, base_path="/files", lock_backend=None)
+        self._stall(backend)
+
+        for location in (f"/files/{P1}", f"/files/{FINAL}"):
+            status, _ = await self._head_either(server, location, use_async)
+            assert status == 200
+
+        assert not backend.get_upload(P1)["completed"]
+        assert not backend.get_upload(FINAL)["completed"]
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.anyio
+    async def test_locked_partial_is_left_to_a_later_head(self, backend, use_async):
+        locks = InMemoryLockBackend()
+        server = TusServer(storage=backend, base_path="/files", lock_backend=locks)
+        self._stall(backend)
+        token = locks.acquire(P1, ttl_seconds=60)
+        assert token is not None
+
+        for location in (f"/files/{P1}", f"/files/{FINAL}"):
+            status, _ = await self._head_either(server, location, use_async)
+            assert status == 200
+        assert not backend.get_upload(P1)["completed"]
+        assert not backend.get_upload(FINAL)["completed"]
+
+        locks.release(P1, token)
+        await self._head_either(server, f"/files/{P1}", use_async)
+        assert backend.get_upload(FINAL)["completed"]
+
+    # A TTL shorter than the hook lets the HEAD take the lock mid-hook; only
+    # the missing completion record stops the heal then.
+    @pytest.mark.parametrize(("lock_ttl", "sleep_past_ttl"), [(60.0, 0.0), (0.05, 0.1)])
+    def test_head_during_patch_keeps_chunk_hook_veto(
+        self, backend, completed, lock_ttl, sleep_past_ttl
+    ):
+        """A HEAD while the last PATCH runs its chunk hook must not complete the partial."""
+        in_hook = threading.Event()
+        release = threading.Event()
+
+        def on_chunk(uid, offset, length):
+            in_hook.set()
+            assert release.wait(5)
+            raise TusHookError("rejected", status_code=422)
+
+        server = TusServer(
+            storage=backend,
+            base_path="/files",
+            lock_ttl_seconds=lock_ttl,
+            on_chunk_received=on_chunk,
+            on_upload_complete=lambda uid, meta, info: completed.append(uid),
+        )
+        p = _create_partial(server, 3)
+        status, headers, _ = _post_final(server, [p])
+        assert status == 201
+        final_loc = headers["Location"]
+        results = []
+        patch = threading.Thread(target=lambda: results.append(_patch(server, p, b"abc")))
+        patch.start()
+        try:
+            assert in_hook.wait(5)
+            time.sleep(sleep_past_ttl)
+            assert _head(server, p)[0] == 200
+            assert _head(server, final_loc)[0] == 200
+        finally:
+            release.set()
+            patch.join(5)
+
+        assert results == [422]
+        assert backend.get_upload(_id(p)) is None
+        assert not backend.get_upload(_id(final_loc))["completed"]
+        assert completed == []
+
+    def test_partial_without_completion_record_is_left_alone(
+        self, server, backend, completed, caplog
+    ):
+        # Full offset, but no PATCH recorded that the chunk hook passed it.
+        _create(backend, P1, 3)
+        _write(backend, P1, b"abc")
+        assert backend.concatenate_uploads(FINAL, [P1], {}, allow_unfinished=True) is None
+
+        with caplog.at_level("WARNING", logger="resumable_upload.server.handlers.head"):
+            assert _head(server, f"/files/{P1}")[0] == 200
+            assert _head(server, f"/files/{FINAL}")[0] == 200
+        assert not backend.get_upload(P1)["completed"]
+        assert not backend.get_upload(FINAL)["completed"]
+        assert completed == []
+        assert "no completion record" in caplog.text
+
+    def test_vetoed_partial_whose_delete_failed_is_left_alone(
+        self, backend, completed, monkeypatch
+    ):
+        def veto(uid, offset, length):
+            raise TusHookError("rejected", status_code=422)
+
+        server = TusServer(
+            storage=backend,
+            base_path="/files",
+            on_chunk_received=veto,
+            on_upload_complete=lambda uid, meta, info: completed.append(uid),
+        )
+        p = _create_partial(server, 3)
+        status, headers, _ = _post_final(server, [p])
+        assert status == 201
+        final_loc = headers["Location"]
+
+        def failing_delete(self, upload_id):
+            raise RuntimeError("simulated S3 outage")
+
+        monkeypatch.setattr(type(backend), "delete_upload", failing_delete)
+        with pytest.raises(RuntimeError):
+            _patch(server, p, b"abc")
+        assert backend.get_upload(_id(p))["offset"] == 3
+
+        assert _head(server, p)[0] == 200
+        assert _head(server, final_loc)[0] == 200
+        assert not backend.get_upload(_id(p))["completed"]
+        assert not backend.get_upload(_id(final_loc))["completed"]
+        assert completed == []
+
+    def test_completion_record_round_trip(self, backend):
+        _create(backend, P1, 3)
+        assert backend.completion_started(P1) is False
+        backend.mark_completion_started(P1)
+        assert backend.completion_started(P1) is True
+
+    def test_expired_partial_is_left_alone(self, server, backend, completed):
+        past = datetime.now(UTC) - timedelta(minutes=1)
+        backend.create_upload(P1, 3, {}, expires_at=past, is_partial=True)
+        _write(backend, P1, b"abc")
+        backend.mark_completion_started(P1)
+        assert backend.concatenate_uploads(FINAL, [P1], {}, allow_unfinished=True) is None
+
+        assert _head(server, f"/files/{P1}")[0] == 410
+        assert _head(server, f"/files/{FINAL}")[0] == 200
+        assert not backend.get_upload(P1)["completed"]
+        assert not backend.get_upload(FINAL)["completed"]
+        assert completed == []
+
+    def test_plain_upload_is_left_alone(self, server, backend, completed):
+        backend.create_upload(self.U, 3, {})
+        _write(backend, self.U, b"abc")
+
+        status, headers = _head(server, f"/files/{self.U}")
+
+        assert status == 200
+        assert headers["Upload-Offset"] == "3"
+        assert not backend.get_upload(self.U)["completed"]
+        assert completed == []
 
 
 class TestRacesAndFailures:
@@ -793,3 +1080,13 @@ class TestGCSCompose:
         strict = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
         assert gcs_backend.concatenate_uploads(strict, GCS_PARTIALS, {}) == 40
         assert gcs_backend.read_file(strict) == GCS_DATA
+
+
+def test_base_storage_keeps_no_completion_record(tmp_path):
+    """A backend that does not record completions never has them retried."""
+    from resumable_upload.storage import SQLiteStorage
+
+    storage = SQLiteStorage(db_path=str(tmp_path / "u.db"), upload_dir=str(tmp_path / "f"))
+    storage.create_upload(P1, 3, {}, is_partial=True)
+    storage.mark_completion_started(P1)
+    assert storage.completion_started(P1) is False
