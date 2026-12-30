@@ -396,23 +396,28 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
 
         _protocol.maybe_add_request_id(headers, self.add_request_id)
 
-        try:
-            with self._open("POST", self.url, headers, data=body or None) as response:
-                location: str | None = response.headers.get("Location")
-                if not location:
-                    raise TusCommunicationError("Server did not return Location header")
+        def attempt() -> str | None:
+            try:
+                with self._open("POST", self.url, headers, data=body or None) as response:
+                    return response.headers.get("Location")
+            except (HTTPError, URLError) as e:
+                raise TusCommunicationError(
+                    f"Failed to create upload: {str(e)}",
+                    status_code=e.code if isinstance(e, HTTPError) else None,
+                    response_content=drain_http_error(e),
+                ) from e
 
-                # Handle relative URLs
-                if not location.startswith("http"):
-                    location = urljoin(self.url, location)
+        # Checked after the retries: the server created an upload, so posting
+        # again would only leave more of them behind.
+        location = self._retrying(attempt)
+        if not location:
+            raise TusCommunicationError("Server did not return Location header")
 
-                return location
-        except (HTTPError, URLError) as e:
-            raise TusCommunicationError(
-                f"Failed to create upload: {str(e)}",
-                status_code=e.code if isinstance(e, HTTPError) else None,
-                response_content=drain_http_error(e),
-            ) from e
+        # Handle relative URLs
+        if not location.startswith("http"):
+            location = urljoin(self.url, location)
+
+        return location
 
     def get_file_size(self, file_source: str | IO) -> int:
         """

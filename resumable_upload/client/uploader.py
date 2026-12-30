@@ -14,7 +14,7 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, getproxies, proxy_bypass, urlopen
 
 from resumable_upload.client import _protocol
-from resumable_upload.client._mixin_base import drain_http_error
+from resumable_upload.client._mixin_base import _TRANSPORT_ERRORS, drain_http_error
 from resumable_upload.client.stats import UploadStats
 from resumable_upload.exceptions import TusCommunicationError, TusUploadFailed
 
@@ -153,6 +153,9 @@ class Uploader:
         # committing PATCH must then carry Upload-Length (set in _get_offset).
         self._length_deferred = False
 
+        # 409 re-syncs since the last accepted PATCH; capped in _resync_offset.
+        self._mismatches = 0
+
         # One persistent connection for the HEAD + PATCH sequence. A server
         # that answers HTTP/1.0 or ``Connection: close`` simply makes every
         # request reconnect, so nothing here assumes keep-alive. Proxies from
@@ -237,7 +240,12 @@ class Uploader:
         don't care which path ran.
         """
         if self._via_proxy:
-            return urlopen(req, context=self.ssl_context, timeout=self.timeout)
+            try:
+                return urlopen(req, context=self.ssl_context, timeout=self.timeout)
+            except URLError:
+                raise
+            except _TRANSPORT_ERRORS as e:  # dropped while reading the response
+                raise URLError(e) from e
         reused = self._conn is not None
         try:
             return self._roundtrip(req)
@@ -260,7 +268,26 @@ class Uploader:
             raise URLError(e) from e
 
     def _get_offset(self) -> int:
-        """Get the current upload offset from server."""
+        """Get the current upload offset from server, retrying like a chunk.
+
+        Network errors, 5xx, 408, 423 and 429 get up to ``max_retries`` more
+        attempts with the same backoff (``on_should_retry`` replaces that
+        policy); any other status, such as 404 or 410, is raised at once.
+        """
+        attempt = 0
+        while True:
+            try:
+                return self._get_offset_once()
+            except TusCommunicationError as e:
+                if not _protocol.should_retry(e, attempt, self.max_retries, self._on_should_retry):
+                    raise
+                delay = _protocol.retry_delay(self.retry_delay, attempt)
+                if self._stop_event.wait(timeout=delay):
+                    raise TusUploadFailed("Upload cancelled via stop_event") from e
+                attempt += 1
+
+    def _get_offset_once(self) -> int:
+        """One ``HEAD``: the server's current upload offset."""
         headers = {
             "Tus-Resumable": self.TUS_VERSION,
             **self.headers,
@@ -350,6 +377,7 @@ class Uploader:
                     self.offset += len(data)
                 # Length is now committed server-side; don't resend it.
                 self._length_deferred = False
+                self._mismatches = 0
         except HTTPError as e:
             content = drain_http_error(e)
             if e.code == 409:
@@ -436,6 +464,25 @@ class Uploader:
         error_msg = str(last_error) if last_error else "Unknown error"
         raise TusUploadFailed(f"Failed to upload chunk at offset {self.offset}: {error_msg}")
 
+    def _resync_offset(self, mismatch: _OffsetMismatch) -> None:
+        """Adopt the server's offset after a 409.
+
+        A server that answers 409 again and again without accepting a PATCH
+        in between would loop forever, so after ``max_retries + 1`` re-syncs
+        in a row the upload fails with status 409.
+        """
+        self._mismatches += 1
+        if self._mismatches > self.max_retries + 1:
+            with self.stats_lock:
+                self._stats.chunks_failed += 1
+            raise TusUploadFailed(
+                f"Offset mismatch (409) {self._mismatches} times in a row at offset {self.offset}",
+                status_code=409,
+            ) from mismatch
+        self.offset = self._get_offset()
+        self._file_handle.seek(self.offset)
+        self._update_stats_after_chunk()
+
     def upload_chunk(self) -> bool:
         """Upload a single chunk.
 
@@ -462,11 +509,9 @@ class Uploader:
         try:
             # Upload chunk (stats are automatically updated inside _upload_chunk)
             self._upload_chunk(chunk)
-        except _OffsetMismatch:
+        except _OffsetMismatch as e:
             # Server offset diverged (409); re-sync via HEAD
-            self.offset = self._get_offset()
-            self._file_handle.seek(self.offset)
-            self._update_stats_after_chunk()
+            self._resync_offset(e)
 
         return self.offset < self.file_size
 
@@ -503,11 +548,9 @@ class Uploader:
             try:
                 # Upload chunk (stats are automatically updated inside _upload_chunk)
                 self._upload_chunk(chunk)
-            except _OffsetMismatch:
+            except _OffsetMismatch as e:
                 # Server offset diverged (409); re-sync via HEAD and retry chunk
-                self.offset = self._get_offset()
-                self._file_handle.seek(self.offset)
-                self._update_stats_after_chunk()
+                self._resync_offset(e)
                 continue
 
             if progress_callback:

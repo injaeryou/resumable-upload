@@ -7,15 +7,39 @@ the concrete ``TusClient.__init__``; this module only declares the shape.
 """
 
 import ssl
+import time
 from collections.abc import Callable
 from http.client import HTTPException
-from typing import IO, Any
+from typing import IO, Any, TypeVar
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from resumable_upload.client import _protocol
 from resumable_upload.client.stats import UploadStats
+from resumable_upload.exceptions import TusCommunicationError
 from resumable_upload.fingerprint import Fingerprint
 from resumable_upload.url_storage import URLStorage
+
+_T = TypeVar("_T")
+
+# What a dropped or stalled connection raises out of ``urlopen`` once the
+# request is sent: it wraps only failures while sending in ``URLError``.
+_TRANSPORT_ERRORS = (HTTPException, ConnectionError, TimeoutError)
+
+
+def open_url(req: Request, context: ssl.SSLContext | None, timeout: float) -> Any:
+    """``urlopen`` that reports every transport failure as ``URLError``.
+
+    ``urlopen`` wraps only failures while sending; a connection dropped or
+    stalled while the response is read escapes as a bare ``OSError`` or
+    ``HTTPException``, which callers would neither wrap nor retry.
+    """
+    try:
+        return urlopen(req, context=context, timeout=timeout)
+    except URLError:
+        raise
+    except _TRANSPORT_ERRORS as e:
+        raise URLError(e) from e
 
 
 def drain_http_error(e: URLError) -> bytes | None:
@@ -97,7 +121,7 @@ class _ClientAttrs:
         if self.before_request is not None:
             self.before_request(method, url, headers)
         req = Request(url, data=data, headers=headers, method=method)
-        response = urlopen(req, context=self.ssl_context, timeout=self.timeout)
+        response = open_url(req, self.ssl_context, self.timeout)
         if self.after_response is not None:
             try:
                 self.after_response(method, url, response.status)
@@ -105,6 +129,23 @@ class _ClientAttrs:
                 response.close()  # the caller never gets it to close
                 raise
         return response
+
+    def _retrying(self, attempt: Callable[[], _T]) -> _T:
+        """Run one request, retrying it with the chunk policy and backoff.
+
+        For the creation and final ``POST``: a network error, 5xx, 408, 423
+        or 429 gets up to ``max_retries`` more attempts (``on_should_retry``
+        replaces that policy); any other ``TusCommunicationError`` is raised.
+        """
+        n = 0
+        while True:
+            try:
+                return attempt()
+            except TusCommunicationError as e:
+                if not _protocol.should_retry(e, n, self.max_retries, self.on_should_retry):
+                    raise
+                time.sleep(_protocol.retry_delay(self.retry_delay, n))
+                n += 1
 
     def get_upload_info(self, upload_url: str) -> dict[str, Any]:
         raise NotImplementedError

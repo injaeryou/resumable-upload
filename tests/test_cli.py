@@ -90,6 +90,17 @@ class TestCLI:
         assert "--upload-dir" in result.stdout
         assert "--db-path" in result.stdout
 
+    def test_cli_upload_help_says_retries_cover_every_request(self):
+        from resumable_upload.cli import _build_parser
+
+        upload = next(a for a in _build_parser()._actions if getattr(a, "choices", None)).choices[
+            "upload"
+        ]
+        retries = next(a for a in upload._actions if a.dest == "max_retries")
+        assert retries.help is not None
+        assert "per request" in retries.help
+        assert "HEAD" in retries.help and "POST" in retries.help
+
     def test_cli_no_command_shows_help(self):
         result = subprocess.run(
             [sys.executable, "-m", "resumable_upload"],
@@ -562,7 +573,7 @@ class TestCLIClientErrorsAndResume:
         src = tmp_path / "s.bin"
         src.write_bytes(b"x")
         url = f"http://127.0.0.1:{_find_free_port()}/files"
-        r = _cli("upload", str(src), "--url", url, "--no-progress")
+        r = _cli("upload", str(src), "--url", url, "--no-progress", "--retry-delay", "0")
         assert r.returncode == 1
         assert "Traceback" not in r.stderr
         assert "Failed to create upload" in r.stderr

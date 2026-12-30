@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 _KEY_RE = re.compile(r"^$|[\s,]+")
@@ -102,6 +103,24 @@ def is_retriable_status(status: int | None) -> bool:
     Any other 4xx is deterministic — retrying it only burns the backoff.
     (409 never gets here: the uploader re-syncs the offset instead.)"""
     return status is None or status >= 500 or status in (408, 423, 429)
+
+
+def should_retry(
+    exc: Exception,
+    attempt: int,
+    max_retries: int,
+    on_should_retry: Callable[[Exception, int], bool] | None,
+) -> bool:
+    """Whether a failed ``HEAD`` / ``POST`` gets another attempt.
+
+    ``attempt`` is the 0-based index of the attempt that failed. The budget is
+    checked first; ``on_should_retry`` (called with the 1-based attempt
+    number) then replaces the default status policy, as for chunks."""
+    if attempt >= max_retries:
+        return False
+    if on_should_retry is not None:
+        return on_should_retry(exc, attempt + 1)
+    return is_retriable_status(getattr(exc, "status_code", None))
 
 
 def retry_delay(base: float, attempt: int) -> float:
