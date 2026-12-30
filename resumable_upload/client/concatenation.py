@@ -82,9 +82,10 @@ class ConcatenationMixin(_ClientAttrs):
     ) -> str:
         """Create a final upload that concatenates the given partial upload URLs.
 
-        The server merges the listed partials (in order) into a single completed
-        upload. All partials must already be fully uploaded; incomplete partials
-        cause the server to return 400.
+        The server merges the listed partials (in order) into a single upload.
+        If any partial is still incomplete, a server that supports the
+        ``concatenation-unfinished`` extension accepts the request and the final
+        upload stays pending until they complete; other servers return 400.
 
         Args:
             partial_urls: Ordered list of partial upload URLs.

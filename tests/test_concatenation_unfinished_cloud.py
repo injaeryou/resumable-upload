@@ -18,6 +18,7 @@ from resumable_upload.exceptions import TusHookError
 from resumable_upload.locks import InMemoryLockBackend
 from resumable_upload.metrics import MetricsRegistry
 from resumable_upload.server import TusServer
+from tests.test_storage_azure import FakeBlobClient, FakeContainerClient, mock_azure_modules
 from tests.test_storage_gcs import FakeBlob, FakeGCSClient, mock_gcs_modules
 
 # S3 refuses to merge a non-last part below 5 MiB.
@@ -62,7 +63,24 @@ def gcs_backend():
         yield storage
 
 
-@pytest.fixture(params=["s3", "gcs"])
+@pytest.fixture
+def azure_backend():
+    with mock_azure_modules():
+        # Force reimport to pick up mocked modules
+        import resumable_upload.storage.azure_storage as mod
+
+        importlib.reload(mod)
+        storage = mod.AzureBlobStorage(
+            container="test-container",
+            container_client=FakeContainerClient("test-container"),
+            prefix="uploads",
+            part_size=10,
+        )
+        storage._flush_size = 10  # Override for testing (the backend enforces a 5MB minimum)
+        yield storage
+
+
+@pytest.fixture(params=["s3", "gcs", "azure"])
 def backend_name(request):
     return request.param
 
@@ -89,6 +107,15 @@ def s3_rival(s3_backend):
 def gcs_rival(gcs_backend):
     return type(gcs_backend)(
         bucket=gcs_backend.bucket_name, gcs_client=gcs_backend.client, prefix=gcs_backend.prefix
+    )
+
+
+@pytest.fixture
+def azure_rival(azure_backend):
+    return type(azure_backend)(
+        container=azure_backend.container_name,
+        container_client=azure_backend.container_client,
+        prefix=azure_backend.prefix,
     )
 
 
@@ -1080,6 +1107,139 @@ class TestGCSCompose:
         strict = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
         assert gcs_backend.concatenate_uploads(strict, GCS_PARTIALS, {}) == 40
         assert gcs_backend.read_file(strict) == GCS_DATA
+
+
+AZURE_HEAD = b"A" * 25
+# Put Block takes at most 4,000 MiB, and each partial becomes one block.
+AZURE_MAX_BLOCK = 4000 * 1024**2
+
+
+class TestAzureBlockList:
+    @pytest.mark.parametrize("staged_before_rival", [0, 1, 2])
+    def test_azure_rival_assembly_between_staging_and_commit(
+        self, azure_backend, azure_rival, monkeypatch, staged_before_rival
+    ):
+        # The rival's commit discards the blocks staged so far, so this
+        # assembler's commit resolves them to the rival's committed ones.
+        _pending_final(azure_backend, AZURE_HEAD)
+        _fill(azure_backend, P2, TAIL)
+        final_key = azure_backend._object_key(FINAL)
+        stage, commit = FakeBlobClient.stage_block, FakeBlobClient.commit_block_list
+        staged = []
+        committed = []
+        rival = []
+        snapshots = []
+
+        def run_rival_once():
+            if len(staged) == staged_before_rival and not rival:
+                rival.append("running")
+                rival.append(azure_rival.try_assemble_final(FINAL))
+
+        def stage_with_rival(blob, block_id, data):
+            run_rival_once()
+            stage(blob, block_id, data)
+            staged.append(block_id)
+            if len(rival) == 2:
+                snapshots.append(azure_backend.read_file(FINAL))
+
+        def commit_with_rival(blob, block_list):
+            run_rival_once()
+            commit(blob, block_list)
+            committed.append(blob.blob_name)
+            snapshots.append(azure_backend.read_file(FINAL))
+
+        monkeypatch.setattr(FakeBlobClient, "stage_block", stage_with_rival)
+        monkeypatch.setattr(FakeBlobClient, "commit_block_list", commit_with_rival)
+
+        assert azure_backend.try_assemble_final(FINAL) is None
+        assert rival == ["running", len(AZURE_HEAD + TAIL)]
+        assert len(staged) == 4  # two blocks per assembler
+        assert committed == [final_key, final_key]  # the late commit is accepted
+        assert set(snapshots) == {AZURE_HEAD + TAIL}
+        assert azure_backend.get_upload(FINAL)["completed"] is True
+        assert azure_backend.read_file(FINAL) == AZURE_HEAD + TAIL
+        assert final_key not in azure_backend.container_client._staged
+
+    def test_azure_commit_of_discarded_blocks_fails(self, azure_backend, azure_rival, monkeypatch):
+        # A rival commits and the final is then deleted: neither block list has
+        # our blocks any more, and Azure refuses the commit.
+        from azure.core.exceptions import HttpResponseError
+
+        _pending_final(azure_backend, AZURE_HEAD)
+        _fill(azure_backend, P2, TAIL)
+        commit = FakeBlobClient.commit_block_list
+        rival = []
+        errors = []
+
+        def commit_after_rival_and_delete(blob, block_list):
+            if not rival:
+                rival.append("running")
+                rival.append(azure_rival.try_assemble_final(FINAL))
+                azure_backend.delete_upload(FINAL)
+            try:
+                commit(blob, block_list)
+            except HttpResponseError as e:
+                errors.append(str(e))
+                raise
+
+        monkeypatch.setattr(FakeBlobClient, "commit_block_list", commit_after_rival_and_delete)
+
+        assert azure_backend.try_assemble_final(FINAL) is None
+        assert rival == ["running", len(AZURE_HEAD + TAIL)]
+        assert errors == ["InvalidBlockList"]
+        assert azure_backend.get_upload(FINAL) is None
+        with pytest.raises(FileNotFoundError):
+            azure_backend.read_file(FINAL)
+
+    def test_azure_empty_partial_is_not_staged(self, azure_backend, monkeypatch):
+        parts = {P1: AZURE_HEAD, "33333333-3333-3333-3333-333333333333": b"", P2: TAIL}
+        for pid, data in parts.items():
+            _create(azure_backend, pid, len(data))
+            _fill(azure_backend, pid, data)
+        stage = FakeBlobClient.stage_block
+        staged = []
+
+        def record(blob, block_id, data):
+            staged.append(block_id)
+            stage(blob, block_id, data)
+
+        monkeypatch.setattr(FakeBlobClient, "stage_block", record)
+
+        assert azure_backend.concatenate_uploads(FINAL, list(parts), {}) == len(AZURE_HEAD + TAIL)
+        assert azure_backend.read_file(FINAL) == AZURE_HEAD + TAIL
+        # Ids follow the position in the final, so rivals agree on them.
+        assert staged == [azure_backend._make_block_id(1), azure_backend._make_block_id(3)]
+
+    def test_azure_final_of_empty_partials_is_an_empty_blob(self, azure_backend):
+        for pid in (P1, P2):
+            _create(azure_backend, pid, 0)
+            _fill(azure_backend, pid, b"")
+        assert azure_backend.concatenate_uploads(FINAL, [P1, P2], {}) == 0
+        assert azure_backend.get_upload(FINAL)["completed"] is True
+        assert azure_backend.read_file(FINAL) == b""
+
+    @pytest.mark.parametrize("lengths", [(AZURE_MAX_BLOCK + 1, 1), (1, AZURE_MAX_BLOCK + 1)])
+    def test_azure_partial_over_block_limit_rejected(self, azure_backend, lengths):
+        _create(azure_backend, P1, lengths[0])
+        _create(azure_backend, P2, lengths[1])
+        with pytest.raises(ValueError, match="4,000 MiB"):
+            azure_backend.concatenate_uploads(FINAL, [P1, P2], {}, allow_unfinished=True)
+        assert azure_backend.get_upload(FINAL) is None
+
+    @pytest.mark.parametrize("length", [AZURE_MAX_BLOCK, None])
+    def test_azure_partial_at_block_limit_or_deferred_accepted(self, azure_backend, length):
+        _create(azure_backend, P1, length)
+        _create(azure_backend, P2, length)
+        final = azure_backend.concatenate_uploads(FINAL, [P1, P2], {}, allow_unfinished=True)
+        assert final is None
+        assert azure_backend.get_upload(FINAL)["completed"] is False
+
+    def test_azure_partial_over_block_limit_is_a_400(self, azure_backend):
+        server = TusServer(storage=azure_backend, base_path="/files")
+        partial = _create_partial(server, AZURE_MAX_BLOCK + 1)
+        status, headers, _ = _post_final(server, [partial])
+        assert status == 400
+        assert "Location" not in headers
 
 
 def test_base_storage_keeps_no_completion_record(tmp_path):
