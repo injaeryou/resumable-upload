@@ -84,6 +84,12 @@ def _plan_create(
             logger.warning("Upload size %s exceeds maximum %s", upload_length, server.max_size)
             return server._error_response(413, "Upload exceeds maximum size")
 
+    content_type = headers.get("content-type", "")
+    write_body = bool(body) and content_type == "application/offset+octet-stream"
+    if write_body and upload_length is not None and len(body) > upload_length:
+        logger.warning("Creation body exceeds upload length: %s > %s", len(body), upload_length)
+        return server._error_response(400, "Body would exceed declared upload length")
+
     metadata, err = parse_metadata(headers.get("upload-metadata", ""))
     if metadata is None:
         return server._error_response(400, err)
@@ -111,8 +117,6 @@ def _plan_create(
     if server.upload_expiry is not None:
         expires_at = datetime.now(UTC) + timedelta(seconds=server.upload_expiry)
 
-    content_type = headers.get("content-type", "")
-    write_body = bool(body) and content_type == "application/offset+octet-stream"
     if body and not write_body:
         # Body present but Content-Type doesn't match — body silently ignored per
         # the TUS spec. Log a warning so developers can catch misconfigurations.

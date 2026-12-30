@@ -1,5 +1,6 @@
 """Test suite for server module."""
 
+import asyncio
 import os
 import shutil
 import tempfile
@@ -383,6 +384,39 @@ class TestTusServer:
         upload = storage.get_upload(upload_id)
         assert upload is not None
         assert upload["offset"] == len(initial_data)
+
+    @pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("extra", [{}, {"upload-concat": "partial"}], ids=["plain", "partial"])
+    def test_creation_body_exceeding_upload_length_returns_400(self, storage, extra, use_async):
+        """A POST body longer than Upload-Length is rejected before anything is stored."""
+        created = []
+        server = TusServer(
+            storage=storage,
+            base_path="/files",
+            # An expiry in the past makes any stored row show up in get_expired_uploads().
+            upload_expiry=-60,
+            on_upload_create=lambda upload_id, metadata, length: created.append(upload_id),
+        )
+        request = (
+            "POST",
+            "/files",
+            {
+                "tus-resumable": "1.0.0",
+                "upload-length": "3",
+                "content-type": "application/offset+octet-stream",
+                **extra,
+            },
+            b"x" * 4,
+        )
+        if use_async:
+            status, headers, _ = asyncio.run(server.handle_request_async(*request))
+        else:
+            status, headers, _ = server.handle_request(*request)
+
+        assert status == 400
+        assert "Location" not in headers
+        assert created == []
+        assert storage.get_expired_uploads() == []
 
     def test_creation_with_upload_in_supported_extensions(self, server):
         """creation-with-upload is listed in Tus-Extension."""
