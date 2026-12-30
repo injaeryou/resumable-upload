@@ -98,6 +98,10 @@ class SQLiteStorage(Storage):
             # of a final upload, needed to echo Upload-Concat on HEAD)
             with contextlib.suppress(sqlite3.OperationalError):
                 conn.execute("ALTER TABLE uploads ADD COLUMN concat_partial_ids TEXT")
+            # Migration: add completion_started (a PATCH passed its last chunk
+            # and began completing; lets HEAD retry a failed completion)
+            with contextlib.suppress(sqlite3.OperationalError):
+                conn.execute("ALTER TABLE uploads ADD COLUMN completion_started BOOLEAN DEFAULT 0")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_uploads_expires_at"
                 " ON uploads (expires_at) WHERE expires_at IS NOT NULL"
@@ -250,6 +254,26 @@ class SQLiteStorage(Storage):
         finally:
             conn.close()
         return first_completion
+
+    def mark_completion_started(self, upload_id: str) -> None:
+        conn = sqlite3.connect(self.db_path, timeout=self.timeout)
+        try:
+            conn.execute(
+                "UPDATE uploads SET completion_started = 1 WHERE upload_id = ?", (upload_id,)
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def completion_started(self, upload_id: str) -> bool:
+        conn = sqlite3.connect(self.db_path, timeout=self.timeout)
+        try:
+            row = conn.execute(
+                "SELECT completion_started FROM uploads WHERE upload_id = ?", (upload_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+        return bool(row and row[0])
 
     def delete_upload(self, upload_id: str) -> None:
         """Delete an upload entry.

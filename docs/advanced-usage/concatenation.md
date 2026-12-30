@@ -47,7 +47,7 @@ final_url = client.create_final_upload(
 
 - Partials carry an `is_partial` flag in storage and are never delivered to `on_upload_complete` individually — only the merged final upload fires the hook.
 - `Upload-Expires` is applied to the final concatenated upload too, so the expiration extension covers merged objects just like ordinary uploads.
-- If the `PATCH` that stores a partial's last bytes then fails to complete it, the next `HEAD` on that partial, or on a pending final over it, retries the completion and assembles the finals waiting on it. It retries only when the `PATCH` recorded that `on_chunk_received` had passed the last chunk, so this retry never completes a vetoed chunk. The cloud backends keep that record. SQLite keeps none and has no retry, since it assembles a final from fully written partials without waiting for completion. If the retry fails again, that `HEAD` answers with an error, and so does each later `HEAD` until the storage fault is fixed. The retry runs only under the server's upload lock, which is on by default: with `lock_backend=None`, or while another request holds the lock, the `HEAD` leaves the partial as it is. The default in-memory lock covers one process only: with several processes or instances, use a shared lock backend such as Redis, as for `PATCH`. A chunk hook that runs longer than the lock TTL can overlap the retry, as it can overlap another `PATCH`.
+- A partial whose last `PATCH` fails to complete it is retried like any other upload (see [Hooks](../api-reference/server.md#hooks)): the next `HEAD` on that partial, or on a pending final over it, retries the completion and assembles the finals waiting on it. If the retry fails again, that `HEAD` answers with an error, and so does each later `HEAD` until the storage fault is fixed. With `lock_backend=None`, or while another request holds the lock, the `HEAD` leaves the partial as it is.
 - All four bundled storage backends (SQLite, S3, GCS, Azure) implement `concatenate_uploads(...)` using their native primitives:
     - SQLite: streamed file-system stitch
     - S3: `UploadPartCopy`
@@ -66,6 +66,8 @@ A final upload may be POSTed **while its partials are still uploading**:
 - The `PATCH` that completes the **last** partial assembles the final
   atomically (concurrent completions assemble exactly once) and fires
   `on_upload_complete` for the final at that moment.
+- An expired pending final is never assembled, even once its partials are
+  complete: `HEAD` answers `410` and `on_upload_complete` does not fire.
 - `PATCH` directly on a pending final returns `403`; `DELETE` works and leaves
   the partials untouched.
 - `Tus-Max-Size` is enforced both at final creation (declared lengths) and at

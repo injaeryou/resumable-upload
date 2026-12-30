@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from resumable_upload.exceptions import TusHookError
+from resumable_upload.server.handlers.head import _is_expired
 from resumable_upload.server.headers import format_expiry
 
 if TYPE_CHECKING:
@@ -248,7 +249,14 @@ def try_assemble_one(server: TusServerCore, final_id: str) -> int | None:
     """Assemble one pending final (honoring Tus-Max-Size) and fire completion.
 
     Shared by the PATCH trigger and by HEAD's retry of a stranded assembly.
+    An expired final is left alone: it answers 410 and never fires the hook.
     """
+    final = server.storage.get_upload(final_id)
+    if final is None:
+        return None
+    if _is_expired(final):
+        logger.info("Pending final %s has expired; not assembling", final_id)
+        return None
     try:
         total = server.storage.try_assemble_final(final_id, max_total=_assembly_max_total(server))
     except NotImplementedError:
@@ -261,6 +269,12 @@ def try_assemble_one(server: TusServerCore, final_id: str) -> int | None:
 
 async def try_assemble_one_async(server: TusServerCore, final_id: str) -> int | None:
     """Async sibling of :func:`try_assemble_one`."""
+    final = await server.storage.get_upload_async(final_id)
+    if final is None:
+        return None
+    if _is_expired(final):
+        logger.info("Pending final %s has expired; not assembling", final_id)
+        return None
     try:
         total = await server.storage.try_assemble_final_async(
             final_id, max_total=_assembly_max_total(server)
@@ -345,7 +359,7 @@ def handle_patch(
 
     completion_result = None
     reached_end = plan.effective_length is not None and plan.new_offset >= plan.effective_length
-    if reached_end and upload.get("is_partial"):
+    if reached_end:
         # The chunk hook passed the last chunk: from here a HEAD may retry a
         # failed completion (handlers/head.py).
         server.storage.mark_completion_started(upload_id)
@@ -413,7 +427,7 @@ async def handle_patch_async(
 
     completion_result = None
     reached_end = plan.effective_length is not None and plan.new_offset >= plan.effective_length
-    if reached_end and upload.get("is_partial"):
+    if reached_end:
         # The chunk hook passed the last chunk: from here a HEAD may retry a
         # failed completion (handlers/head.py).
         await server.storage.mark_completion_started_async(upload_id)
