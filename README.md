@@ -158,7 +158,7 @@ def after(method, url, status):
 
 
 def should_retry(err, attempt):
-    return not isinstance(err, PermissionError)
+    return getattr(err, "status_code", None) not in (400, 401, 403, 404, 410, 413)
 
 
 client = TusClient(

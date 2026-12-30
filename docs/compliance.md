@@ -88,7 +88,7 @@ Compliance status against the [TUS resumable upload protocol v1.0.0](https://tus
 | Cross-session URL persistence (fingerprint-based) | ✅ | `FileURLStorage` / `SQLiteURLStorage` / `InMemoryURLStorage` |
 | Full-file fingerprint (not just first 64 KB) | ✅ | SHA-256 of entire content (default; `PartialMD5Fingerprint` and `CallableFingerprint` available) |
 | `409` on concurrent offset conflict (atomic CAS) | ✅ | Every backend does a real compare-and-swap: SQLite `UPDATE ... WHERE offset = ?`, S3/Azure conditional write on the info object's ETag, GCS `if_generation_match`. Returns `409` when the CAS loses. On the cloud backends the CAS covers the offset write alone — `write_chunk` rewrites the whole info object, so a **cross-process** PATCH pair still needs a [lock backend](operations/locks.md) to be serialized. SQLite keeps the offset in its own column and is atomic without one. |
-| `409` received → HEAD re-sync before retry | ✅ | Client fetches current offset and re-seeks before retrying chunk |
+| `409` received → HEAD re-sync before retry | ✅ | Client fetches current offset and re-seeks before retrying chunk; fails with `409` after `max_retries + 1` re-syncs in a row without an accepted chunk |
 | Parallel concatenation upload | ✅ | `parallel_uploads=N` on `upload_file()` |
 | Manual partial / final concatenation primitives | ✅ | `create_partial_upload()` / `create_final_upload()` |
 
@@ -145,7 +145,7 @@ Summary: ahead of tusd on **protocol surface** (checksum, expiration, unfinished
 | **Inputs** | ✅ File/Blob (browser) · ✅ Buffer/Readable (node) · ✅ Cordova file · ✅ React Native URI | ✅ `file_path` · ✅ any file-like `file_stream` (sync); same for httpx-based async client |
 | **Chunking** | ✅ `chunkSize` (default `Infinity`: whole file in one PATCH) | ✅ `chunk_size` (default 1 MiB) |
 | **Checksum** | ❌ not implemented (explicitly out of scope per FAQ) | ✅ `Upload-Checksum` per chunk, sha1 default, sha256/sha512/md5 opt-in |
-| **Retry** | ✅ `retryDelays` array `[0,1s,3s,5s]` · ✅ `onShouldRetry` override | ✅ `max_retries` + exponential backoff (cap 60s) · ✅ same default policy plus `408`/`429` (no retry on other 4xx; `409` re-syncs the offset) · ✅ `on_should_retry` override · ✅ `stop_event` interrupts waits |
+| **Retry** | ✅ `retryDelays` array `[0,1s,3s,5s]` for every request · ✅ `onShouldRetry` override | ✅ `max_retries` + exponential backoff (cap 60s) for `PATCH`, the offset `HEAD`, the creation and final `POST` · ✅ same default policy plus `408`/`429` (no retry on other 4xx; `409` re-syncs the offset, capped) · ✅ `on_should_retry` override · ✅ `stop_event` interrupts waits |
 | **Resume across sessions** | ✅ fingerprint → urlStorage (localStorage, default **on**) · ✅ `findPreviousUploads()` / `resumeFromPreviousUpload()` | ✅ fingerprint → URL storage (File/SQLite/Memory backends, default **off** via `store_url`) · ✅ `find_previous_uploads()` / `resume_upload()` |
 | **Fingerprint strength** | ✅ pluggable · ❌ weak default (name/size-based) | ✅ full-file SHA-256 default (collision-proof, costlier) · ✅ partial-MD5 and callable alternatives |
 | **Parallel upload (concatenation)** | ✅ `parallelUploads=N` · ✅ custom `parallelUploadBoundaries` · ✅ `metadataForPartialUploads` · ✅ resume via stored `parallelUploadUrls` | ✅ `parallel_uploads=N` · ✅ `metadata_for_partial_uploads` · ✅ resume via stored partial URLs (`store_url=True`) · ❌ custom boundaries (even split only, deliberately skipped) |

@@ -85,6 +85,8 @@ class AsyncUploader:
         # Set when the upload was created with Upload-Defer-Length; the
         # committing PATCH must then carry Upload-Length (see _get_offset).
         self._length_deferred: bool = False
+        # 409 re-syncs since the last accepted PATCH; capped in _resync_offset.
+        self._mismatches: int = 0
         self._stats: UploadStats | None = None
         self.stats_lock = Lock()
 
@@ -154,8 +156,34 @@ class AsyncUploader:
         self._file_handle.seek(offset)
         return self._file_handle.read(n)
 
+    async def _wait_before_retry(self, attempt: int, cause: Exception) -> None:
+        """Back off before the next attempt; ``stop_event`` cancels the wait."""
+        delay = _protocol.retry_delay(self.retry_delay, attempt)
+        try:
+            await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
+        except TimeoutError:
+            return
+        raise TusUploadFailed("Upload cancelled via stop_event") from cause
+
     async def _get_offset(self) -> int:
-        """GET the current upload offset from the server via HEAD."""
+        """The server's current upload offset, retrying like a chunk.
+
+        Network errors, 5xx, 408, 423 and 429 get up to ``max_retries`` more
+        attempts with the same backoff (``on_should_retry`` replaces that
+        policy); any other status, such as 404 or 410, is raised at once.
+        """
+        attempt = 0
+        while True:
+            try:
+                return await self._get_offset_once()
+            except TusCommunicationError as e:
+                if not _protocol.should_retry(e, attempt, self.max_retries, self._on_should_retry):
+                    raise
+                await self._wait_before_retry(attempt, e)
+                attempt += 1
+
+    async def _get_offset_once(self) -> int:
+        """One ``HEAD``: the server's current upload offset."""
         headers = {
             "Tus-Resumable": self.TUS_VERSION,
             **self.headers,
@@ -223,9 +251,14 @@ class AsyncUploader:
         if self._before_request is not None:
             self._before_request(method, self.url, headers)
 
-        resp = await _http.request(
-            self._client, method, self.url, headers=headers, content=data, timeout=self.timeout
-        )
+        try:
+            resp = await _http.request(
+                self._client, method, self.url, headers=headers, content=data, timeout=self.timeout
+            )
+        except TusCommunicationError as e:
+            # A transport failure (reset, timeout): retriable like the sync
+            # client's URLError, which also becomes TusUploadFailed.
+            raise TusUploadFailed(f"Failed to upload chunk at offset {self.offset}: {e}") from e
 
         if resp.status_code == 409:
             raise _OffsetMismatch(
@@ -248,6 +281,7 @@ class AsyncUploader:
             self.offset += len(data)
         # Length is now committed server-side; don't resend it.
         self._length_deferred = False
+        self._mismatches = 0
 
     async def _upload_chunk(self, data: bytes) -> None:
         """Upload a chunk, optionally with retry. Updates stats on success."""
@@ -288,13 +322,7 @@ class AsyncUploader:
                         self._stats.chunks_failed += 1
                     raise
                 if attempt < self.max_retries:
-                    delay = _protocol.retry_delay(self.retry_delay, attempt)
-                    try:
-                        await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
-                        # Event was set → cancel requested
-                        raise TusUploadFailed("Upload cancelled via stop_event") from e
-                    except TimeoutError:
-                        pass  # Wait elapsed; proceed to next attempt
+                    await self._wait_before_retry(attempt, e)
                 else:
                     with self.stats_lock:
                         self._stats.chunks_failed += 1
@@ -307,6 +335,28 @@ class AsyncUploader:
 
         error_msg = str(last_error) if last_error else "Unknown error"
         raise TusUploadFailed(f"Failed to upload chunk at offset {self.offset}: {error_msg}")
+
+    async def _resync_offset(self, mismatch: _OffsetMismatch) -> None:
+        """Adopt the server's offset after a 409.
+
+        A server that answers 409 again and again without accepting a PATCH
+        in between would loop forever, so after ``max_retries + 1`` re-syncs
+        in a row the upload fails with status 409.
+        """
+        assert self._stats is not None
+        self._mismatches += 1
+        if self._mismatches > self.max_retries + 1:
+            with self.stats_lock:
+                self._stats.chunks_failed += 1
+            raise TusUploadFailed(
+                f"Offset mismatch (409) {self._mismatches} times in a row at offset {self.offset}",
+                status_code=409,
+            ) from mismatch
+        self.offset = await self._get_offset()
+        fh = self._file_handle
+        assert fh is not None
+        await asyncio.to_thread(fh.seek, self.offset)
+        self._update_stats_after_chunk()
 
     # ------------------------------------------------------------------
     # Public API
@@ -338,13 +388,9 @@ class AsyncUploader:
 
         try:
             await self._upload_chunk(chunk)
-        except _OffsetMismatch:
+        except _OffsetMismatch as e:
             # Server offset diverged (409); re-sync via HEAD
-            self.offset = await self._get_offset()
-            fh = self._file_handle
-            assert fh is not None
-            await asyncio.to_thread(fh.seek, self.offset)
-            self._update_stats_after_chunk()
+            await self._resync_offset(e)
 
         return self.offset < self.file_size
 
@@ -382,13 +428,9 @@ class AsyncUploader:
 
             try:
                 await self._upload_chunk(chunk)
-            except _OffsetMismatch:
+            except _OffsetMismatch as e:
                 # Server offset diverged (409); re-sync via HEAD and retry chunk
-                self.offset = await self._get_offset()
-                fh = self._file_handle
-                assert fh is not None
-                await asyncio.to_thread(fh.seek, self.offset)
-                self._update_stats_after_chunk()
+                await self._resync_offset(e)
                 continue
 
             if progress_callback:

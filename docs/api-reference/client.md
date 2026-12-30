@@ -27,7 +27,7 @@ The old `resumable_upload.client.base` module path (deprecated since 0.0.6) has 
 | `url_storage` | URLStorage | `None` | Custom URL storage backend (auto-created as `FileURLStorage()` when `store_url=True` and unset) |
 | `fingerprinter` | Fingerprint | `None` | Custom fingerprint implementation (`Fingerprint`, `PartialMD5Fingerprint`, `CallableFingerprint`, or your own) |
 | `headers` | dict | `{}` | Custom headers added to all requests |
-| `max_retries` | int | `3` | Max retry attempts per chunk (0 = disabled); network errors, `5xx`, `408`/`423`/`429` only — other `4xx` fail immediately |
+| `max_retries` | int | `3` | Max retry attempts per request (0 = disabled) for each chunk `PATCH`, the offset `HEAD`, and the creation and final `POST`; network errors, `5xx`, `408`/`423`/`429` only — other `4xx` fail immediately |
 | `retry_delay` | float | `1.0` | Base delay between retries (exponential backoff, capped at 60s) |
 | `timeout` | float | `30.0` | Per-request socket timeout in seconds |
 | `before_request` | Callable | `None` | Observability hook: `(method, url, headers) -> None`, called before every HTTP request |
@@ -179,8 +179,8 @@ def after(method, url, status):
 
 
 def should_retry(err, attempt):
-    # don't retry permission errors; do retry everything else
-    return not isinstance(err, PermissionError)
+    # replaces the default policy: keep transient statuses, never retry auth errors
+    return getattr(err, "status_code", None) not in (400, 401, 403, 404, 410, 413)
 
 
 client = TusClient(
@@ -191,7 +191,7 @@ client = TusClient(
 )
 ```
 
-`on_should_retry` is consulted before every retry attempt — return `False` to fail fast on application-level errors that won't recover.
+`on_should_retry` is consulted before every retry attempt of a `PATCH`, `HEAD` or `POST` — return `False` to fail fast on application-level errors that won't recover. It replaces the default status policy, so return `False` for statuses that cannot recover (a stored URL answering `404` goes through the full backoff otherwise). For a chunk `PATCH` the hook is also called on the last failure; for `HEAD` and `POST` it is called only while retries remain.
 
 ---
 
@@ -214,10 +214,10 @@ Typically obtained via `TusClient.create_uploader()`. Keeps one connection for t
 | `file_stream` | IO | `None` | File-like object (alternative to `file_path`) |
 | `chunk_size` | int | `1_048_576` | Chunk size in bytes |
 | `checksum` | bool \| str | `True` | `True` = SHA1; pass an algorithm name to choose; `False` to disable |
-| `max_retries` | int | `0` | Retry attempts per chunk |
+| `max_retries` | int | `0` | Retry attempts per chunk `PATCH` and per offset `HEAD` |
 | `retry_delay` | float | `1.0` | Base retry delay in seconds |
 | `timeout` | float | `30.0` | Per-request timeout in seconds |
-| `stop_event` | threading.Event | `None` | When set, interrupts retry wait and raises `TusUploadFailed`. Useful for cancellation in threaded applications. |
+| `stop_event` | threading.Event | `None` | When set, interrupts a retry wait (of a `PATCH` or `HEAD`) and raises `TusUploadFailed`. Useful for cancellation in threaded applications. |
 | `before_request` / `after_response` / `on_should_retry` | Callable | `None` | Same hooks as `TusClient`; forwarded automatically when the uploader is created via `TusClient.create_uploader()`. |
 | `metadata_encoding` | str | `"utf-8"` | Encoding used before base64 for `Upload-Metadata` values |
 | `headers` | dict | `None` | Extra headers sent on every request |
@@ -231,6 +231,8 @@ When the server returns `409 Conflict` (offset mismatch), the uploader automatic
 1. Sends a HEAD request to retrieve the current server offset
 2. Seeks to that offset in the local file
 3. Retries the chunk from the correct position
+
+After `max_retries + 1` re-syncs in a row with no accepted `PATCH` in between, the upload fails with `TusUploadFailed` (`status_code` 409).
 
 ### Methods
 

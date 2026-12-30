@@ -44,7 +44,7 @@ client = TusClient(
 )
 ```
 
-`on_should_retry` is consulted before every retry attempt during a chunk upload. Returning `False` aborts retry immediately and surfaces a `TusUploadFailed`. Returning `True` falls through to the standard exponential-backoff schedule.
+`on_should_retry` is consulted before every retry attempt of a chunk `PATCH`, the offset `HEAD`, and the creation and final `POST`. Returning `False` aborts retry immediately: a vetoed `PATCH` surfaces a `TusUploadFailed`, a vetoed `HEAD` or `POST` re-raises its `TusCommunicationError`. Returning `True` falls through to the standard exponential-backoff schedule. For a chunk `PATCH` the hook is also called on the last failure; for `HEAD` and `POST` it is called only while retries remain.
 
 The hook receives the original exception and the 1-indexed attempt number, so it can apply domain rules ("don't retry quota errors", "give the network exactly one extra try") without touching the library's retry math.
 

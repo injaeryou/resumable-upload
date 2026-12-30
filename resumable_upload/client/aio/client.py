@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import functools
 import os
-from collections.abc import Callable
-from typing import IO, Any
+from collections.abc import Awaitable, Callable
+from typing import IO, Any, TypeVar
 from urllib.parse import urljoin
 
 from resumable_upload.client import _protocol
@@ -17,6 +17,8 @@ from resumable_upload.client.stats import UploadStats
 from resumable_upload.exceptions import TusCommunicationError
 from resumable_upload.fingerprint import Fingerprint
 from resumable_upload.url_storage import FileURLStorage, URLStorage
+
+_T = TypeVar("_T")
 
 
 def _managed(method):
@@ -195,6 +197,23 @@ class AsyncTusClient:
             self.after_response(method, url, resp.status_code)
         return resp
 
+    async def _retrying(self, attempt: Callable[[], Awaitable[_T]]) -> _T:
+        """Run one request, retrying it with the chunk policy and backoff.
+
+        For the creation and final ``POST``: a network error, 5xx, 408, 423
+        or 429 gets up to ``max_retries`` more attempts (``on_should_retry``
+        replaces that policy); any other ``TusCommunicationError`` is raised.
+        """
+        n = 0
+        while True:
+            try:
+                return await attempt()
+            except TusCommunicationError as e:
+                if not _protocol.should_retry(e, n, self.max_retries, self.on_should_retry):
+                    raise
+                await asyncio.sleep(_protocol.retry_delay(self.retry_delay, n))
+                n += 1
+
     async def _create_upload(
         self,
         file_size: int,
@@ -229,16 +248,20 @@ class AsyncTusClient:
             headers["Content-Length"] = str(len(initial_data))
 
         _protocol.maybe_add_request_id(headers, self.add_request_id)
-        resp = await self._request("POST", self.url, headers, content)
 
-        if resp.status_code >= 400:
-            raise TusCommunicationError(
-                f"Failed to create upload: server returned {resp.status_code}",
-                status_code=resp.status_code,
-                response_content=resp.content,
-            )
+        async def attempt() -> str | None:
+            resp = await self._request("POST", self.url, headers, content)
+            if resp.status_code >= 400:
+                raise TusCommunicationError(
+                    f"Failed to create upload: server returned {resp.status_code}",
+                    status_code=resp.status_code,
+                    response_content=resp.content,
+                )
+            return resp.headers.get("Location")
 
-        location: str | None = resp.headers.get("Location")
+        # Checked after the retries: the server created an upload, so posting
+        # again would only leave more of them behind.
+        location = await self._retrying(attempt)
         if not location:
             raise TusCommunicationError("Server did not return Location header")
 
@@ -735,16 +758,19 @@ class AsyncTusClient:
         _protocol.maybe_add_request_id(headers, self.add_request_id)
         if encoded:
             headers["Upload-Metadata"] = ",".join(encoded)
-        resp = await self._request("POST", self.url, headers)
 
-        if resp.status_code >= 400:
-            raise TusCommunicationError(
-                f"Failed to create final upload: server returned {resp.status_code}",
-                status_code=resp.status_code,
-                response_content=resp.content,
-            )
+        async def attempt() -> str | None:
+            resp = await self._request("POST", self.url, headers)
+            if resp.status_code >= 400:
+                raise TusCommunicationError(
+                    f"Failed to create final upload: server returned {resp.status_code}",
+                    status_code=resp.status_code,
+                    response_content=resp.content,
+                )
+            return resp.headers.get("Location")
 
-        location: str | None = resp.headers.get("Location")
+        # Checked after the retries: posting again would only create more finals.
+        location = await self._retrying(attempt)
         if not location:
             raise TusCommunicationError("Server did not return Location header")
 

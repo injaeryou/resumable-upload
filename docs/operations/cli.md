@@ -105,7 +105,7 @@ resumable-upload upload big.bin --url http://host/files --header "Authorization=
 | `--parallel` | `1` | Concurrent partial uploads (concatenation) |
 | `--metadata KEY=VALUE` | — | Upload metadata, repeatable |
 | `--metadata-encoding` | `utf-8` | Text encoding applied to metadata values before base64 |
-| `--max-retries` | `3` | Retry attempts per chunk (network errors, `5xx`, `408`/`423`/`429`) |
+| `--max-retries` | `3` | Retry attempts per request: chunk `PATCH`, offset `HEAD`, creation and final `POST` (network errors, `5xx`, `408`/`423`/`429`) |
 | `--retry-delay` | `1.0` | Base retry delay in seconds, doubling each attempt (cap 60s) |
 | `--override-patch-method` | off | Send `PATCH` as `POST` + `X-HTTP-Method-Override` for proxies that block `PATCH` |
 | `--request-id` | off | Attach a fresh `X-Request-ID` to every request |

@@ -14,8 +14,8 @@ from resumable_upload.exceptions import TusCommunicationError, TusUploadFailed, 
 
 | Exception | Raised when |
 |-----------|-------------|
-| `TusCommunicationError` | HTTP/network error during create, HEAD, DELETE, or server info requests |
-| `TusUploadFailed` | Chunk upload fails after all retry attempts, or upload is cancelled via `stop_event` / `on_should_retry=False` |
+| `TusCommunicationError` | HTTP/network error during create, HEAD, DELETE, or server info requests (create and HEAD after their retries run out) |
+| `TusUploadFailed` | Chunk upload fails after all retry attempts, the server keeps answering `409` (`status_code` 409), or upload is cancelled via `stop_event` / `on_should_retry=False` on a chunk (a vetoed `HEAD` or `POST` raises its `TusCommunicationError`) |
 
 `TusUploadFailed` is a subclass of `TusCommunicationError`.
 

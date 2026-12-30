@@ -63,4 +63,4 @@ When the server returns `409 Conflict` (offset mismatch), the uploader automatic
 2. Seeks the local file to that offset
 3. Retries the chunk from the correct position
 
-This handles cases where a previous chunk was partially accepted by the server.
+This handles cases where a previous chunk was partially accepted by the server. A server that answers `409` again and again without accepting a chunk would loop forever, so after `max_retries + 1` re-syncs in a row the upload fails with `TusUploadFailed` (`status_code` 409); an accepted chunk resets the count.

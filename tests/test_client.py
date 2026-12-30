@@ -438,7 +438,7 @@ class TestTusClient:
         from resumable_upload.exceptions import TusCommunicationError
 
         url, storage = server
-        client = TusClient(url)
+        client = TusClient(url, retry_delay=0.0)
 
         urlopen_err = patch(
             "resumable_upload.client._mixin_base.urlopen", side_effect=URLError("network error")
@@ -543,7 +543,7 @@ class TestTusClient:
         from resumable_upload.exceptions import TusCommunicationError
 
         url, _ = server
-        client = TusClient(url)
+        client = TusClient(url, retry_delay=0.0)
 
         open_handles = []
         original_open = open

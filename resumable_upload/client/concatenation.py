@@ -113,17 +113,21 @@ class ConcatenationMixin(_ClientAttrs):
         if encoded_metadata:
             headers["Upload-Metadata"] = ",".join(encoded_metadata)
 
-        try:
-            with self._open("POST", self.url, headers) as response:
-                location: str | None = response.headers.get("Location")
-                if not location:
-                    raise TusCommunicationError("Server did not return Location header")
-                if not location.startswith("http"):
-                    location = urljoin(self.url, location)
-                return location
-        except (HTTPError, URLError) as e:
-            raise TusCommunicationError(
-                f"Failed to create final upload: {e}",
-                status_code=e.code if isinstance(e, HTTPError) else None,
-                response_content=drain_http_error(e),
-            ) from e
+        def attempt() -> str | None:
+            try:
+                with self._open("POST", self.url, headers) as response:
+                    return response.headers.get("Location")
+            except (HTTPError, URLError) as e:
+                raise TusCommunicationError(
+                    f"Failed to create final upload: {e}",
+                    status_code=e.code if isinstance(e, HTTPError) else None,
+                    response_content=drain_http_error(e),
+                ) from e
+
+        # Checked after the retries: posting again would only create more finals.
+        location = self._retrying(attempt)
+        if not location:
+            raise TusCommunicationError("Server did not return Location header")
+        if not location.startswith("http"):
+            location = urljoin(self.url, location)
+        return location

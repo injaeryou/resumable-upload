@@ -243,7 +243,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--max-retries",
         type=int,
         default=3,
-        help="Retry attempts per chunk for network errors, 5xx and 408/423/429 (default: 3)",
+        help=(
+            "Retry attempts per request (chunk PATCH, offset HEAD, creation and final POST)"
+            " for network errors, 5xx and 408/423/429 (default: 3)"
+        ),
     )
     upload.add_argument(
         "--retry-delay",
