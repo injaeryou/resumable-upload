@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 from collections.abc import Callable
 from threading import Lock
@@ -11,7 +12,7 @@ from typing import IO, Any
 from resumable_upload.client import _protocol
 from resumable_upload.client.aio import _http
 from resumable_upload.client.stats import UploadStats
-from resumable_upload.exceptions import TusCommunicationError, TusUploadFailed
+from resumable_upload.exceptions import TusCommunicationError, TusUploadCancelled, TusUploadFailed
 
 
 class _OffsetMismatch(Exception):
@@ -108,7 +109,8 @@ class AsyncUploader:
         self = cls(client, url, **kwargs)
         await self._init_io()
         try:
-            self.offset = await self._get_offset()
+            with self._stop_as_cancelled():
+                self.offset = await self._get_offset()
             fh = self._file_handle
             assert fh is not None
             await asyncio.to_thread(fh.seek, self.offset)
@@ -163,7 +165,7 @@ class AsyncUploader:
             await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
         except TimeoutError:
             return
-        raise TusUploadFailed("Upload cancelled via stop_event") from cause
+        raise TusUploadCancelled(upload_url=self.url) from cause
 
     async def _get_offset(self) -> int:
         """The server's current upload offset, retrying like a chunk.
@@ -174,6 +176,8 @@ class AsyncUploader:
         """
         attempt = 0
         while True:
+            if self._stop_event.is_set():
+                raise TusUploadCancelled(upload_url=self.url)
             try:
                 return await self._get_offset_once()
             except TusCommunicationError as e:
@@ -192,7 +196,12 @@ class AsyncUploader:
         if self._before_request is not None:
             self._before_request("HEAD", self.url, headers)
         resp = await _http.request(
-            self._client, "HEAD", self.url, headers=headers, timeout=self.timeout
+            self._client,
+            "HEAD",
+            self.url,
+            headers=headers,
+            timeout=self.timeout,
+            stop_event=self._stop_event,
         )
         if resp.status_code >= 400:
             raise TusCommunicationError(
@@ -253,7 +262,13 @@ class AsyncUploader:
 
         try:
             resp = await _http.request(
-                self._client, method, self.url, headers=headers, content=data, timeout=self.timeout
+                self._client,
+                method,
+                self.url,
+                headers=headers,
+                content=data,
+                timeout=self.timeout,
+                stop_event=self._stop_event,
             )
         except TusCommunicationError as e:
             # A transport failure (reset, timeout): retriable like the sync
@@ -362,6 +377,14 @@ class AsyncUploader:
     # Public API
     # ------------------------------------------------------------------
 
+    @contextlib.contextmanager
+    def _stop_as_cancelled(self):
+        """Report a request aborted by ``stop_event`` as ``TusUploadCancelled``."""
+        try:
+            yield
+        except _http.Stopped as e:
+            raise TusUploadCancelled(upload_url=self.url) from e
+
     async def upload_chunk(self) -> bool:
         """Upload a single chunk.
 
@@ -372,7 +395,7 @@ class AsyncUploader:
             TusUploadFailed: If upload fails.
         """
         if self._stop_event.is_set():
-            raise TusUploadFailed("Upload cancelled via stop_event")
+            raise TusUploadCancelled(upload_url=self.url)
 
         if self.offset >= self.file_size:
             return False
@@ -386,11 +409,12 @@ class AsyncUploader:
                 f"(file size reported as {self.file_size} bytes)"
             )
 
-        try:
-            await self._upload_chunk(chunk)
-        except _OffsetMismatch as e:
-            # Server offset diverged (409); re-sync via HEAD
-            await self._resync_offset(e)
+        with self._stop_as_cancelled():
+            try:
+                await self._upload_chunk(chunk)
+            except _OffsetMismatch as e:
+                # Server offset diverged (409); re-sync via HEAD
+                await self._resync_offset(e)
 
         return self.offset < self.file_size
 
@@ -415,7 +439,7 @@ class AsyncUploader:
 
         while self.offset < max_offset:
             if self._stop_event.is_set():
-                raise TusUploadFailed("Upload cancelled via stop_event")
+                raise TusUploadCancelled(upload_url=self.url)
 
             chunk_size = min(self.chunk_size, max_offset - self.offset)
             chunk = await asyncio.to_thread(self._read_at, self.offset, chunk_size)
@@ -426,12 +450,13 @@ class AsyncUploader:
                     f"(file size reported as {self.file_size} bytes)"
                 )
 
-            try:
-                await self._upload_chunk(chunk)
-            except _OffsetMismatch as e:
-                # Server offset diverged (409); re-sync via HEAD and retry chunk
-                await self._resync_offset(e)
-                continue
+            with self._stop_as_cancelled():
+                try:
+                    await self._upload_chunk(chunk)
+                except _OffsetMismatch as e:
+                    # Server offset diverged (409); re-sync via HEAD and retry chunk
+                    await self._resync_offset(e)
+                    continue
 
             if progress_callback:
                 progress_callback(self.stats)
@@ -440,7 +465,8 @@ class AsyncUploader:
         # so Upload-Length is never committed and the upload stays incomplete
         # forever. Send one final empty PATCH to commit the length.
         if self._length_deferred and self.offset >= self.file_size:
-            await self._upload_chunk(b"")
+            with self._stop_as_cancelled():
+                await self._upload_chunk(b"")
 
         return self.url
 

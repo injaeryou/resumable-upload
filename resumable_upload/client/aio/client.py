@@ -14,7 +14,7 @@ from resumable_upload.client._fileslice import FileSlice
 from resumable_upload.client.aio import _http
 from resumable_upload.client.aio.uploader import AsyncUploader
 from resumable_upload.client.stats import UploadStats
-from resumable_upload.exceptions import TusCommunicationError
+from resumable_upload.exceptions import TusCommunicationError, TusUploadCancelled
 from resumable_upload.fingerprint import Fingerprint
 from resumable_upload.url_storage import FileURLStorage, URLStorage
 
@@ -179,7 +179,12 @@ class AsyncTusClient:
         return self._client
 
     async def _request(
-        self, method: str, url: str, headers: dict[str, str], content: bytes = b""
+        self,
+        method: str,
+        url: str,
+        headers: dict[str, str],
+        content: bytes = b"",
+        stop_event: asyncio.Event | None = None,
     ) -> Any:
         """``_http.request`` with the observability hooks around it.
 
@@ -191,13 +196,21 @@ class AsyncTusClient:
             self.before_request(method, url, headers)
         client = await self._ensure_client()
         resp = await _http.request(
-            client, method, url, headers=headers, content=content, timeout=self.timeout
+            client,
+            method,
+            url,
+            headers=headers,
+            content=content,
+            timeout=self.timeout,
+            stop_event=stop_event,
         )
         if self.after_response is not None:
             self.after_response(method, url, resp.status_code)
         return resp
 
-    async def _retrying(self, attempt: Callable[[], Awaitable[_T]]) -> _T:
+    async def _retrying(
+        self, attempt: Callable[[], Awaitable[_T]], stop_event: asyncio.Event | None = None
+    ) -> _T:
         """Run one request, retrying it with the chunk policy and backoff.
 
         For the creation and final ``POST``: a network error, 5xx, 408, 423
@@ -206,12 +219,23 @@ class AsyncTusClient:
         """
         n = 0
         while True:
+            if stop_event is not None and stop_event.is_set():
+                raise TusUploadCancelled()
             try:
                 return await attempt()
             except TusCommunicationError as e:
                 if not _protocol.should_retry(e, n, self.max_retries, self.on_should_retry):
                     raise
-                await asyncio.sleep(_protocol.retry_delay(self.retry_delay, n))
+                delay = _protocol.retry_delay(self.retry_delay, n)
+                if stop_event is None:
+                    await asyncio.sleep(delay)
+                else:
+                    try:
+                        await asyncio.wait_for(stop_event.wait(), timeout=delay)
+                    except TimeoutError:
+                        pass
+                    else:
+                        raise TusUploadCancelled() from e
                 n += 1
 
     async def _create_upload(
@@ -221,6 +245,7 @@ class AsyncTusClient:
         initial_data: bytes | None = None,
         extra_headers: dict[str, str] | None = None,
         defer_length: bool = False,
+        stop_event: asyncio.Event | None = None,
     ) -> str:
         """POST to the TUS endpoint to create a new upload.
 
@@ -250,7 +275,7 @@ class AsyncTusClient:
         _protocol.maybe_add_request_id(headers, self.add_request_id)
 
         async def attempt() -> str | None:
-            resp = await self._request("POST", self.url, headers, content)
+            resp = await self._request("POST", self.url, headers, content, stop_event)
             if resp.status_code >= 400:
                 raise TusCommunicationError(
                     f"Failed to create upload: server returned {resp.status_code}",
@@ -261,7 +286,10 @@ class AsyncTusClient:
 
         # Checked after the retries: the server created an upload, so posting
         # again would only leave more of them behind.
-        location = await self._retrying(attempt)
+        try:
+            location = await self._retrying(attempt, stop_event)
+        except _http.Stopped as e:
+            raise TusUploadCancelled() from e
         if not location:
             raise TusCommunicationError("Server did not return Location header")
 
@@ -284,6 +312,7 @@ class AsyncTusClient:
         stop_at: int | None = None,
         parallel_uploads: int = 1,
         metadata_for_partial_uploads: dict[str, str] | None = None,
+        stop_event: asyncio.Event | None = None,
     ) -> str:
         """Upload a file to the TUS server.
 
@@ -299,6 +328,9 @@ class AsyncTusClient:
                 concatenation extension. Requires ``file_path`` (streams are not
                 split) and is incompatible with ``stop_at``. Server must support
                 the concatenation extension.
+            stop_event: Set it to stop the upload: the request in flight is
+                aborted and retry waits end, raising ``TusUploadCancelled``,
+                whose ``upload_url`` resumes it.
 
         Returns:
             URL of the completed upload.
@@ -319,6 +351,9 @@ class AsyncTusClient:
         if file_path and not os.path.exists(file_path):
             raise FileNotFoundError(f"File not found: {file_path}")
 
+        if stop_event is not None and stop_event.is_set():
+            raise TusUploadCancelled()
+
         if parallel_uploads > 1:
             if file_path is None:
                 raise ValueError("parallel_uploads requires file_path (streams are not split)")
@@ -330,6 +365,7 @@ class AsyncTusClient:
                 parallel_uploads,
                 progress_callback,
                 metadata_for_partial_uploads=metadata_for_partial_uploads,
+                stop_event=stop_event,
             )
             # The final (merged) upload URL is only known once concatenation
             # happens — fire the callback here, not before the early return.
@@ -386,6 +422,7 @@ class AsyncTusClient:
                 on_should_retry=self.on_should_retry,
                 override_patch_method=self.override_patch_method,
                 add_request_id=self.add_request_id,
+                stop_event=stop_event,
             )
 
         up: AsyncUploader | None = None
@@ -403,7 +440,7 @@ class AsyncTusClient:
                 upload_url = None
 
         if not upload_url:
-            upload_url = await self._create_upload(file_size, metadata)
+            upload_url = await self._create_upload(file_size, metadata, stop_event=stop_event)
             if self.store_url:
                 assert self.url_storage is not None
                 assert fingerprint is not None
@@ -428,6 +465,7 @@ class AsyncTusClient:
         parallel_uploads: int,
         progress_callback: Callable[[UploadStats], None] | None,
         metadata_for_partial_uploads: dict[str, str] | None = None,
+        stop_event: asyncio.Event | None = None,
     ) -> str:
         """Upload a file in parallel slices using asyncio.gather + a Semaphore.
 
@@ -443,6 +481,7 @@ class AsyncTusClient:
                 metadata=metadata,
                 parallel_uploads=1,
                 progress_callback=progress_callback,
+                stop_event=stop_event,
             )
 
         boundaries = _protocol.split_boundaries(file_size, parallel_uploads)
@@ -499,6 +538,7 @@ class AsyncTusClient:
                     on_should_retry=self.on_should_retry,
                     override_patch_method=self.override_patch_method,
                     add_request_id=self.add_request_id,
+                    stop_event=stop_event,
                 )
             except BaseException:
                 await asyncio.to_thread(file_slice.close)
@@ -530,6 +570,7 @@ class AsyncTusClient:
                         hi - lo,
                         metadata_for_partial_uploads or {},
                         extra_headers={"Upload-Concat": "partial"},
+                        stop_event=stop_event,
                     )
                     pair = await _open(url, lo, hi)
                 assert url is not None
@@ -549,8 +590,15 @@ class AsyncTusClient:
             for result in results:
                 if isinstance(result, BaseException):
                     raise result
+        except TusUploadCancelled as e:
+            # Its upload_url names one partial, which resume_upload cannot
+            # continue the whole file into; resuming needs store_url=True.
+            raise TusUploadCancelled("Parallel upload cancelled via stop_event") from e
         finally:
             await _close(opened)
+
+        if stop_event is not None and stop_event.is_set():
+            raise TusUploadCancelled("Parallel upload cancelled via stop_event")
 
         if progress_callback:
             stats = UploadStats(total_bytes=file_size)
@@ -571,6 +619,7 @@ class AsyncTusClient:
         upload_url: str = "",
         file_stream: IO[bytes] | None = None,
         progress_callback: Callable[[UploadStats], None] | None = None,
+        stop_event: asyncio.Event | None = None,
     ) -> str:
         """Resume an interrupted upload.
 
@@ -579,6 +628,7 @@ class AsyncTusClient:
             upload_url: URL of the existing upload to resume.
             file_stream: File-like object (alternative to file_path).
             progress_callback: Callback receiving UploadStats after each chunk.
+            stop_event: Stops the upload like ``upload_file``'s ``stop_event``.
 
         Returns:
             URL of the completed upload.
@@ -611,6 +661,7 @@ class AsyncTusClient:
             on_should_retry=self.on_should_retry,
             override_patch_method=self.override_patch_method,
             add_request_id=self.add_request_id,
+            stop_event=stop_event,
         )
         try:
             await up.upload(progress_callback=progress_callback)
@@ -665,6 +716,7 @@ class AsyncTusClient:
         file_stream: IO[bytes] | None = None,
         metadata: dict[str, str] | None = None,
         progress_callback: Callable[[UploadStats], None] | None = None,
+        stop_event: asyncio.Event | None = None,
     ) -> str:
         """Create and fully upload a partial upload (TUS concatenation extension).
 
@@ -676,6 +728,7 @@ class AsyncTusClient:
             file_stream: File stream to upload (alternative to file_path).
             metadata: Optional metadata dictionary sent on creation.
             progress_callback: Optional callback that receives UploadStats.
+            stop_event: Stops the upload like ``upload_file``'s ``stop_event``.
 
         Returns:
             URL of the completed partial upload.
@@ -693,6 +746,7 @@ class AsyncTusClient:
             file_size,
             metadata or {},
             extra_headers={"Upload-Concat": "partial"},
+            stop_event=stop_event,
         )
 
         client = await self._ensure_client()
@@ -713,6 +767,7 @@ class AsyncTusClient:
             on_should_retry=self.on_should_retry,
             override_patch_method=self.override_patch_method,
             add_request_id=self.add_request_id,
+            stop_event=stop_event,
         )
         try:
             await up.upload(progress_callback=progress_callback)
@@ -786,6 +841,7 @@ class AsyncTusClient:
         upload_url: str | None = None,
         metadata: dict[str, str] | None = None,
         chunk_size: int | float | None = None,
+        stop_event: asyncio.Event | None = None,
     ) -> AsyncUploader:
         """Create an AsyncUploader for fine-grained upload control.
 
@@ -797,6 +853,7 @@ class AsyncTusClient:
             upload_url: Existing upload URL (skips creation when provided).
             metadata: Metadata dictionary (only used when creating a new upload).
             chunk_size: Chunk size override (uses client default when None).
+            stop_event: Passed to the ``AsyncUploader``; also stops the creation.
 
         The uploader borrows this client's httpx connection pool rather than
         opening its own, so on a standalone client (no ``async with``) the
@@ -823,7 +880,7 @@ class AsyncTusClient:
             metadata = metadata or {}
             if "filename" not in metadata and file_path:
                 metadata["filename"] = os.path.basename(file_path)
-            upload_url = await self._create_upload(file_size, metadata)
+            upload_url = await self._create_upload(file_size, metadata, stop_event=stop_event)
 
         actual_chunk_size = chunk_size if chunk_size is not None else self.chunk_size
         client = await self._ensure_client()
@@ -847,6 +904,7 @@ class AsyncTusClient:
             on_should_retry=self.on_should_retry,
             override_patch_method=self.override_patch_method,
             add_request_id=self.add_request_id,
+            stop_event=stop_event,
         )
 
     @_managed

@@ -64,7 +64,7 @@ from resumable_upload.exceptions import TusCommunicationError, TusUploadFailed
 try:
     upload_url = client.upload_file("file.bin")
 except TusUploadFailed as e:
-    # Chunk failed after all retry attempts, or cancelled via stop_event
+    # Chunk failed after all retry attempts, or TusUploadCancelled via stop_event
     print(f"Upload failed: {e.message}, status: {e.status_code}")
 except TusCommunicationError as e:
     # Network/HTTP error during create, HEAD, DELETE, or server info

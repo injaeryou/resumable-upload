@@ -6,6 +6,7 @@ single final-creation request.
 """
 
 import os
+import threading
 from collections.abc import Callable
 
 from resumable_upload.client import _protocol
@@ -13,7 +14,7 @@ from resumable_upload.client._fileslice import FileSlice
 from resumable_upload.client._mixin_base import _ClientAttrs
 from resumable_upload.client.stats import UploadStats
 from resumable_upload.client.uploader import Uploader
-from resumable_upload.exceptions import TusCommunicationError
+from resumable_upload.exceptions import TusCommunicationError, TusUploadCancelled
 
 
 class ParallelUploadMixin(_ClientAttrs):
@@ -26,6 +27,7 @@ class ParallelUploadMixin(_ClientAttrs):
         parallel_uploads: int,
         progress_callback: Callable[[UploadStats], None] | None,
         metadata_for_partial_uploads: dict[str, str] | None = None,
+        stop_event: threading.Event | None = None,
     ) -> str:
         """Split a file into N ranges, upload concurrently, and merge server-side."""
         from concurrent.futures import ThreadPoolExecutor
@@ -38,6 +40,7 @@ class ParallelUploadMixin(_ClientAttrs):
                 metadata=metadata,
                 parallel_uploads=1,
                 progress_callback=progress_callback,
+                stop_event=stop_event,
             )
 
         # Compute byte boundaries; the last slice absorbs any remainder.
@@ -90,6 +93,7 @@ class ParallelUploadMixin(_ClientAttrs):
                     on_should_retry=self.on_should_retry,
                     override_patch_method=self.override_patch_method,
                     add_request_id=self.add_request_id,
+                    stop_event=stop_event,
                 )
             except BaseException:
                 file_slice.close()
@@ -123,6 +127,7 @@ class ParallelUploadMixin(_ClientAttrs):
                         hi - lo,
                         metadata=metadata_for_partial_uploads or {},
                         extra_headers={"Upload-Concat": "partial"},
+                        stop_event=stop_event,
                     )
                     pair = _open(url, lo, hi)
                 assert url is not None
@@ -140,8 +145,15 @@ class ParallelUploadMixin(_ClientAttrs):
             with ThreadPoolExecutor(max_workers=parallel_uploads) as pool:
                 for future in [pool.submit(run, uploader) for uploader, _ in opened]:
                     future.result()
+        except TusUploadCancelled as e:
+            # Its upload_url names one partial, which resume_upload cannot
+            # continue the whole file into; resuming needs store_url=True.
+            raise TusUploadCancelled("Parallel upload cancelled via stop_event") from e
         finally:
             _close(opened)
+
+        if stop_event is not None and stop_event.is_set():
+            raise TusUploadCancelled("Parallel upload cancelled via stop_event")
 
         if progress_callback:
             stats = UploadStats(total_bytes=file_size)

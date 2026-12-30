@@ -7,6 +7,7 @@ the concrete ``TusClient.__init__``; this module only declares the shape.
 """
 
 import ssl
+import threading
 import time
 from collections.abc import Callable
 from http.client import HTTPException
@@ -16,7 +17,7 @@ from urllib.request import Request, urlopen
 
 from resumable_upload.client import _protocol
 from resumable_upload.client.stats import UploadStats
-from resumable_upload.exceptions import TusCommunicationError
+from resumable_upload.exceptions import TusCommunicationError, TusUploadCancelled
 from resumable_upload.fingerprint import Fingerprint
 from resumable_upload.url_storage import URLStorage
 
@@ -102,6 +103,7 @@ class _ClientAttrs:
         stop_at: int | None = None,
         parallel_uploads: int = 1,
         metadata_for_partial_uploads: dict[str, str] | None = None,
+        stop_event: threading.Event | None = None,
     ) -> str:
         raise NotImplementedError
 
@@ -130,21 +132,28 @@ class _ClientAttrs:
                 raise
         return response
 
-    def _retrying(self, attempt: Callable[[], _T]) -> _T:
+    def _retrying(self, attempt: Callable[[], _T], stop_event: threading.Event | None = None) -> _T:
         """Run one request, retrying it with the chunk policy and backoff.
 
         For the creation and final ``POST``: a network error, 5xx, 408, 423
         or 429 gets up to ``max_retries`` more attempts (``on_should_retry``
         replaces that policy); any other ``TusCommunicationError`` is raised.
+        A set ``stop_event`` ends the wait with ``TusUploadCancelled``.
         """
         n = 0
         while True:
+            if stop_event is not None and stop_event.is_set():
+                raise TusUploadCancelled()
             try:
                 return attempt()
             except TusCommunicationError as e:
                 if not _protocol.should_retry(e, n, self.max_retries, self.on_should_retry):
                     raise
-                time.sleep(_protocol.retry_delay(self.retry_delay, n))
+                delay = _protocol.retry_delay(self.retry_delay, n)
+                if stop_event is None:
+                    time.sleep(delay)
+                elif stop_event.wait(timeout=delay):
+                    raise TusUploadCancelled() from e
                 n += 1
 
     def get_upload_info(self, upload_url: str) -> dict[str, Any]:
@@ -157,6 +166,7 @@ class _ClientAttrs:
         initial_data: bytes | None = None,
         extra_headers: dict[str, str] | None = None,
         defer_length: bool = False,
+        stop_event: threading.Event | None = None,
     ) -> str:
         raise NotImplementedError
 

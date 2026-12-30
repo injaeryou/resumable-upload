@@ -152,7 +152,7 @@ Summary: ahead of tusd on **protocol surface** (checksum, expiration, unfinished
 | **creation-with-upload** | ✅ `uploadDataDuringCreation` | ❌ no public option (the *server* implements the extension; the client always sends an empty creation POST) |
 | **defer-length** | ✅ `uploadLengthDeferred` | ✅ `create_deferred_upload()` |
 | **Termination** | ✅ `abort(true)` / static `terminate()` | ✅ `delete_upload()` |
-| **Pause / partial stop** | ✅ `abort()` (resume later) · ❌ stop-at-byte | ✅ `stop_event` (interrupt-safe) · ✅ `stop_at` byte offset |
+| **Pause / partial stop** | ✅ `abort()` (resume later; aborts the request in flight) | ✅ `stop_event` on `upload_file()` / `resume_upload()` → `TusUploadCancelled` with the URL to resume (async aborts the request in flight; sync stops after the current chunk) · ✅ `stop_at` byte offset |
 | **Request lifecycle hooks** | ✅ `onBeforeRequest` · ✅ `onAfterResponse` · ✅ `onUploadUrlAvailable` | ✅ `before_request` · ✅ `after_response` · ✅ `on_upload_url_available` |
 | **Progress reporting** | ✅ `onProgress(bytesSent,total)` · ✅ `onChunkComplete` · ❌ speed/ETA stats | ✅ `progress_callback(UploadStats)` incl. speed, ETA, chunks completed |
 | **`X-HTTP-Method-Override`** | ✅ `overridePatchMethod` | ✅ `override_patch_method` (sync + async) |
