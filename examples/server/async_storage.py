@@ -198,6 +198,14 @@ class AsyncDictStorage(Storage):
         await asyncio.sleep(0)
         return self._do_complete(upload_id)
 
+    async def mark_completion_started_async(self, upload_id: str) -> None:
+        # Keeps no completion record, so a HEAD never retries a failed completion.
+        await asyncio.sleep(0)
+
+    async def completion_started_async(self, upload_id: str) -> bool:
+        await asyncio.sleep(0)
+        return False
+
     async def delete_upload_async(self, upload_id: str) -> None:
         await asyncio.sleep(0)
         self._do_delete(upload_id)

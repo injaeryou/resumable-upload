@@ -359,7 +359,7 @@ def handle_patch(
 
     completion_result = None
     reached_end = plan.effective_length is not None and plan.new_offset >= plan.effective_length
-    if reached_end and upload.get("is_partial"):
+    if reached_end:
         # The chunk hook passed the last chunk: from here a HEAD may retry a
         # failed completion (handlers/head.py).
         server.storage.mark_completion_started(upload_id)
@@ -427,7 +427,7 @@ async def handle_patch_async(
 
     completion_result = None
     reached_end = plan.effective_length is not None and plan.new_offset >= plan.effective_length
-    if reached_end and upload.get("is_partial"):
+    if reached_end:
         # The chunk hook passed the last chunk: from here a HEAD may retry a
         # failed completion (handlers/head.py).
         await server.storage.mark_completion_started_async(upload_id)

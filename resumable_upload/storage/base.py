@@ -92,7 +92,7 @@ class Storage(ABC):
     def mark_completion_started(self, upload_id: str) -> None:  # noqa: B027
         """Record that a PATCH passed its last chunk and is about to complete the upload.
 
-        The server calls this for partial uploads only, after
+        The server calls this for every upload, after
         ``on_chunk_received`` returned without a veto. A HEAD retries a failed
         :meth:`complete_upload` only for an upload with this record, so a
         backend that keeps none (the default) never has completions retried.
