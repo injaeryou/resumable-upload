@@ -278,6 +278,8 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
             self.on_upload_url_available(upload_url)
 
         if uploader is None:
+            if file_size == 0:
+                return upload_url  # complete once created, as with tus-js-client
             uploader = _open(upload_url)
 
         try:
@@ -347,8 +349,12 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
         Args:
             upload_url: URL of the upload to delete
 
+        A ``404`` counts as already deleted. Network errors, 5xx, 408, 423 and
+        429 are retried like the creation ``POST``.
+
         Raises:
-            HTTPError: If deletion fails
+            TusCommunicationError: If deletion fails with any other status, or
+                the retries run out
         """
         headers = {
             "Tus-Resumable": self.TUS_VERSION,
@@ -357,24 +363,26 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
         }
         _protocol.maybe_add_request_id(headers, self.add_request_id)
 
-        try:
-            with self._open("DELETE", upload_url, headers):
-                pass
-        except (HTTPError, URLError) as e:
-            content = drain_http_error(e)
-            if isinstance(e, HTTPError) and e.code == 404:
-                return  # Upload already deleted
-            raise TusCommunicationError(
-                f"Failed to delete upload: {str(e)}",
-                status_code=e.code if isinstance(e, HTTPError) else None,
-                response_content=content,
-            ) from e
+        def attempt() -> None:
+            try:
+                with self._open("DELETE", upload_url, headers):
+                    pass
+            except (HTTPError, URLError) as e:
+                content = drain_http_error(e)
+                if isinstance(e, HTTPError) and e.code == 404:
+                    return  # Upload already deleted
+                raise TusCommunicationError(
+                    f"Failed to delete upload: {str(e)}",
+                    status_code=e.code if isinstance(e, HTTPError) else None,
+                    response_content=content,
+                ) from e
+
+        self._retrying(attempt)
 
     def _create_upload(
         self,
         file_size: int,
         metadata: dict[str, str],
-        initial_data: bytes | None = None,
         extra_headers: dict[str, str] | None = None,
         defer_length: bool = False,
         stop_event: threading.Event | None = None,
@@ -402,17 +410,11 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
         if encoded_metadata:
             headers["Upload-Metadata"] = ",".join(encoded_metadata)
 
-        body = b""
-        if initial_data is not None:
-            body = initial_data
-            headers["Content-Type"] = "application/offset+octet-stream"
-            headers["Content-Length"] = str(len(initial_data))
-
         _protocol.maybe_add_request_id(headers, self.add_request_id)
 
         def attempt() -> str | None:
             try:
-                with self._open("POST", self.url, headers, data=body or None) as response:
+                with self._open("POST", self.url, headers) as response:
                     return response.headers.get("Location")
             except (HTTPError, URLError) as e:
                 raise TusCommunicationError(

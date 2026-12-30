@@ -283,6 +283,49 @@ class TestSyncPost:
         assert storage.read_file(_id(final)) == b"abcdefg"
 
 
+class TestSyncDelete:
+    @pytest.mark.parametrize("fault", [503, DROP])
+    def test_failure_is_retried(self, faulty, fault):
+        base, faults, log, storage = faulty
+        url = _client(base)._create_upload(5, {})
+        faults["DELETE"] = [fault]
+
+        _client(base).delete_upload(url)
+
+        assert _methods(log, "DELETE") == [fault, "real"]
+        assert storage.get_upload(_id(url)) is None
+
+    def test_404_is_success_and_not_retried(self, faulty):
+        base, faults, log, _ = faulty
+        faults["DELETE"] = [404]
+
+        _client(base).delete_upload(f"{base}/00000000-0000-4000-8000-000000000000")
+
+        assert _methods(log, "DELETE") == [404]
+
+    def test_400_is_not_retried(self, faulty):
+        base, faults, log, _ = faulty
+        url = _client(base)._create_upload(5, {})
+        faults["DELETE"] = [400]
+
+        with pytest.raises(TusCommunicationError) as ei:
+            _client(base).delete_upload(url)
+
+        assert ei.value.status_code == 400
+        assert _methods(log, "DELETE") == [400]
+
+    def test_budget_runs_out(self, faulty):
+        base, faults, log, _ = faulty
+        url = _client(base)._create_upload(5, {})
+        faults["DELETE"] = [503] * 4
+
+        with pytest.raises(TusCommunicationError) as ei:
+            _client(base, max_retries=3).delete_upload(url)
+
+        assert ei.value.status_code == 503
+        assert _methods(log, "DELETE") == [503] * 4
+
+
 class TestSyncOffsetMismatch:
     def test_endless_409_fails_after_the_budget(self, faulty, tmp_path):
         base, faults, log, _ = faulty

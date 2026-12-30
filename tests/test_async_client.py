@@ -272,8 +272,15 @@ async def test_async_empty_file_completes(asgi_base, tmp_path):
     transport, base = asgi_base
     f = tmp_path / "empty.bin"
     f.write_bytes(b"")
-    async with AsyncTusClient(base, _transport=transport, chunk_size=4096) as client:
+    requests = []
+    async with AsyncTusClient(
+        base,
+        _transport=transport,
+        chunk_size=4096,
+        before_request=lambda m, u, h: requests.append(m),
+    ) as client:
         url = await client.upload_file(str(f))
+        assert requests == ["POST"]  # like tus-js-client: complete once created
         info = await client.get_upload_info(url)
         assert info["length"] == 0
         assert info["complete"] is True
