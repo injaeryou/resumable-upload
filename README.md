@@ -299,7 +299,7 @@ This library implements [TUS protocol v1.0.0](https://tus.io/protocols/resumable
 | **checksum** | ✅ Implemented (`sha1`/`sha256`/`sha512`/`md5`, header or trailer) |
 | **expiration** | ✅ Implemented |
 | **concatenation** | ✅ Implemented (SQLite / S3 / GCS / Azure) |
-| **concatenation-unfinished** | ✅ Implemented (SQLite / S3) |
+| **concatenation-unfinished** | ✅ Implemented (SQLite / S3 / GCS) |
 
 > **Note:** the internal client-side fingerprint for cross-session resume uses **SHA-256** and is not part of the TUS protocol. Full header-by-header details: **[compliance matrix](https://resumable-upload.injaeryou.dev/compliance/)**.
 

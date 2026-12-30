@@ -284,7 +284,7 @@ final_url = client.create_final_upload(
 | **checksum** | ✅ 구현됨 (`sha1`/`sha256`/`sha512`/`md5`, 헤더 또는 트레일러) |
 | **expiration** | ✅ 구현됨 |
 | **concatenation** | ✅ 구현됨 (SQLite / S3 / GCS / Azure) |
-| **concatenation-unfinished** | ✅ 구현됨 (SQLite / S3) |
+| **concatenation-unfinished** | ✅ 구현됨 (SQLite / S3 / GCS) |
 
 > **참고:** 세션 간 재개를 위한 내부 파일 지문(fingerprint)은 **SHA-256**을 사용하며, TUS 프로토콜과는 무관합니다. 헤더별 상세 내역: **[준수 매트릭스](https://resumable-upload.injaeryou.dev/compliance/)**.
 
