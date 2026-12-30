@@ -9,16 +9,18 @@ Requires google-cloud-storage: pip install resumable-upload[gcs]
 import contextlib
 import json
 import logging
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from resumable_upload.storage._concat import UnfinishedConcatMixin
 from resumable_upload.storage.base import Storage
 
 logger = logging.getLogger(__name__)
 
 try:
     from google.cloud import storage as gcs_lib
-    from google.cloud.exceptions import NotFound, PreconditionFailed
+    from google.cloud.exceptions import Conflict, NotFound, PreconditionFailed
 except ImportError as e:
     raise ImportError(
         "google-cloud-storage is required for GCSStorage. "
@@ -26,7 +28,7 @@ except ImportError as e:
     ) from e
 
 
-class GCSStorage(Storage):
+class GCSStorage(UnfinishedConcatMixin, Storage):
     """GCS-backed storage using compose for multi-part assembly.
 
     Each TUS upload maps to:
@@ -36,11 +38,16 @@ class GCSStorage(Storage):
 
     After complete_upload() is called, the final object lives at:
     - {prefix}/{upload_id}
+
+    While a final upload waits for its partials, each partial also has:
+    - {prefix}/{partial_id}.pending/{final_id} — empty marker object
     """
 
     # GCS compose supports up to 32 source objects per call.
     _MAX_COMPOSE_PER_CALL = 32
     _MIN_PART_SIZE = 5 * 1024 * 1024
+    # Each retry needs another writer to replace the info mid-read.
+    _MAX_INFO_READS = 5
 
     def __init__(
         self,
@@ -59,6 +66,7 @@ class GCSStorage(Storage):
                 Actual flush threshold is max(part_size, 5MB) to limit the number
                 of part objects created (relevant for the 32-object compose limit).
         """
+        super().__init__()
         self.client = gcs_client or gcs_lib.Client()
         self.gcs_bucket = self.client.bucket(bucket)
         self.bucket_name = bucket
@@ -84,6 +92,10 @@ class GCSStorage(Storage):
         parts = [self.prefix, upload_id]
         return "/".join(p for p in parts if p)
 
+    def _pending_prefix(self, partial_id: str) -> str:
+        parts = [self.prefix, f"{partial_id}.pending/"]
+        return "/".join(p for p in parts if p)
+
     # -- Info persistence ----------------------------------------------------
 
     def _read_info(self, upload_id: str) -> dict | None:
@@ -101,6 +113,43 @@ class GCSStorage(Storage):
             json.dumps(info).encode(),
             content_type="application/json",
         )
+
+    def _fetch_info(self, upload_id: str) -> tuple[dict, int] | None:
+        """Read the info and its generation, or None if it does not exist.
+
+        Raises NotFound if the info is replaced or deleted during the read.
+        """
+        blob = self.gcs_bucket.get_blob(self._info_key(upload_id))
+        if blob is None:
+            return None
+        # get_blob() pins this handle to a specific generation (the fetched
+        # media_link carries it), so the download asks for *that* generation
+        # rather than "current". A writer that overwrites the object in the
+        # window since the fetch retires that generation — on a bucket
+        # without object versioning it is gone and GCS answers 404.
+        return json.loads(blob.download_as_bytes()), blob.generation
+
+    def _read_info_versioned(self, upload_id: str) -> tuple[dict, int] | None:
+        for _ in range(self._MAX_INFO_READS - 1):
+            # NotFound here means "changed mid-read", not "missing": look again.
+            with contextlib.suppress(NotFound):
+                return self._fetch_info(upload_id)
+        return self._fetch_info(upload_id)
+
+    def _write_info_if_unchanged(self, upload_id: str, info: dict, version: int) -> bool:
+        blob = self.gcs_bucket.blob(self._info_key(upload_id))
+        try:
+            blob.upload_from_string(
+                json.dumps(info).encode(),
+                content_type="application/json",
+                if_generation_match=version,
+            )
+        except (PreconditionFailed, Conflict):
+            # 412 is the stale-generation answer, also given when the info was
+            # deleted. 409 is the *concurrent* one: GCS documents it for a
+            # change that conflicts with another one to the same resource.
+            return False
+        return True
 
     # -- Storage ABC implementation ------------------------------------------
 
@@ -178,31 +227,19 @@ class GCSStorage(Storage):
         # LockBackend is what serializes that pair. Folding the chunk write and
         # the offset commit into a single conditional write would remove the
         # need for one.
-        blob = self.gcs_bucket.get_blob(self._info_key(upload_id))
-        if blob is None:
-            return False
         try:
-            # get_blob() pins this handle to a specific generation (the fetched
-            # media_link carries it), so the download asks for *that* generation
-            # rather than "current". A writer that overwrites the object in the
-            # window since the fetch retires that generation — on a bucket
-            # without object versioning it is gone and GCS answers 404. That is
-            # a lost race, not a missing upload: report it as one.
-            info = json.loads(blob.download_as_bytes())
+            found = self._fetch_info(upload_id)
         except NotFound:
+            # The generation we fetched was retired before the download. That
+            # is a lost race, not a missing upload: report it as one.
             return False
+        if found is None:
+            return False
+        info, version = found
         if info["offset"] != expected_offset:
             return False
         info["offset"] = new_offset
-        try:
-            blob.upload_from_string(
-                json.dumps(info).encode(),
-                content_type="application/json",
-                if_generation_match=blob.generation,
-            )
-        except PreconditionFailed:
-            return False
-        return True
+        return self._write_info_if_unchanged(upload_id, info, version)
 
     def delete_upload(self, upload_id: str) -> None:
         info = self._read_info(upload_id)
@@ -221,6 +258,9 @@ class GCSStorage(Storage):
         ]:
             with contextlib.suppress(NotFound):
                 self.gcs_bucket.blob(key).delete()
+
+        if info and info.get("concat_partial_ids") and not info.get("completed"):
+            self._drop_pending_markers(upload_id, info)
 
     def write_chunk(self, upload_id: str, offset: int, data: bytes) -> None:
         info = self._read_info(upload_id)
@@ -272,7 +312,8 @@ class GCSStorage(Storage):
     def _compose_blobs(self, sources: list, destination_key: str) -> None:
         """Compose source blobs into destination, handling GCS 32-object limit.
 
-        For > 32 sources, performs iterative hierarchical composition.
+        For > 32 sources, performs iterative hierarchical composition. The
+        destination is written once, by the last call, so it is never partial.
         """
         if len(sources) == 0:
             return
@@ -282,42 +323,43 @@ class GCSStorage(Storage):
             self.gcs_bucket.copy_blob(sources[0], self.gcs_bucket, destination_key)
             return
 
-        if len(sources) <= self._MAX_COMPOSE_PER_CALL:
-            dest = self.gcs_bucket.blob(destination_key)
-            dest.compose(sources)
-            return
-
         # Iterative hierarchical compose for > 32 sources
         all_tmp_blobs = []
         current = sources
         tmp_round = 0
+        # Unique per call: concurrent assemblers must not share intermediates.
+        tmp_prefix = f"{destination_key}._compose_tmp.{uuid.uuid4().hex}"
 
-        while len(current) > self._MAX_COMPOSE_PER_CALL:
-            next_level = []
-            for i in range(0, len(current), self._MAX_COMPOSE_PER_CALL):
-                batch = current[i : i + self._MAX_COMPOSE_PER_CALL]
-                if len(batch) == 1:
-                    next_level.append(batch[0])
-                else:
-                    tmp_key = f"{destination_key}._compose_tmp.{tmp_round}.{len(next_level)}"
-                    tmp_blob = self.gcs_bucket.blob(tmp_key)
-                    tmp_blob.compose(batch)
-                    next_level.append(tmp_blob)
-                    all_tmp_blobs.append(tmp_blob)
-            current = next_level
-            tmp_round += 1
+        try:
+            while len(current) > self._MAX_COMPOSE_PER_CALL:
+                next_level = []
+                for i in range(0, len(current), self._MAX_COMPOSE_PER_CALL):
+                    batch = current[i : i + self._MAX_COMPOSE_PER_CALL]
+                    if len(batch) == 1:
+                        next_level.append(batch[0])
+                    else:
+                        tmp_blob = self.gcs_bucket.blob(
+                            f"{tmp_prefix}.{tmp_round}.{len(next_level)}"
+                        )
+                        # Before compose: a failed call may still have written it.
+                        all_tmp_blobs.append(tmp_blob)
+                        tmp_blob.compose(batch)
+                        next_level.append(tmp_blob)
+                current = next_level
+                tmp_round += 1
 
-        # Final compose
-        dest = self.gcs_bucket.blob(destination_key)
-        if len(current) == 1:
-            self.gcs_bucket.copy_blob(current[0], self.gcs_bucket, destination_key)
-        else:
-            dest.compose(current)
-
-        # Clean up all intermediates
-        for blob in all_tmp_blobs:
-            with contextlib.suppress(NotFound):
-                blob.delete()
+            self.gcs_bucket.blob(destination_key).compose(current)
+        finally:
+            # Logged, not raised: a leftover intermediate must not fail a merge
+            # that already wrote its destination.
+            for blob in all_tmp_blobs:
+                try:
+                    with contextlib.suppress(NotFound):
+                        blob.delete()
+                except Exception:
+                    logger.warning(
+                        "Could not delete compose intermediate %s", blob.name, exc_info=True
+                    )
 
     def complete_upload(self, upload_id: str) -> bool:
         """Finalize the upload into a single GCS object.
@@ -422,68 +464,22 @@ class GCSStorage(Storage):
             self.delete_upload(upload_id)
         return len(expired_ids)
 
-    def concatenate_uploads(
-        self,
-        final_id: str,
-        partial_ids: list[str],
-        metadata: dict[str, str],
-        *,
-        expires_at: datetime | None = None,
-    ) -> int:
-        """Merge partial uploads into a final GCS object via ``compose``.
+    # -- Concatenation primitives (see UnfinishedConcatMixin) ----------------
 
-        GCS compose accepts up to 32 source blobs per call. For larger inputs
-        this method chains compose operations: every 31 sources are merged
-        into the destination, then the destination is prepended to the next
-        batch, and so on. This mirrors the pattern used by tusd's GCS store.
-        """
-        partials = []
-        for pid in partial_ids:
-            p = self.get_upload(pid)
-            if p is None:
-                raise ValueError(f"partial upload not found: {pid}")
-            if not p.get("is_partial"):
-                raise ValueError(f"upload {pid} is not a partial upload")
-            if p["offset"] != p["upload_length"]:
-                raise ValueError(f"partial upload {pid} is not complete")
-            partials.append(p)
+    def _put_marker(self, key: str) -> None:
+        self.gcs_bucket.blob(key).upload_from_string(b"")
 
-        total_length = sum(p["upload_length"] for p in partials)
+    def _list_keys(self, prefix: str) -> list[str]:
+        return [blob.name for blob in self.client.list_blobs(self.gcs_bucket, prefix=prefix)]
+
+    def _delete_key(self, key: str) -> None:
+        with contextlib.suppress(NotFound):
+            self.gcs_bucket.blob(key).delete()
+
+    def _final_info_extra(self) -> dict:
+        return {"parts": [], "buffer_size": 0}
+
+    def _merge_partials(self, final_id: str, partials: list[dict]) -> None:
+        """Merge partials server-side via compose."""
         sources = [self.gcs_bucket.blob(self._object_key(p["upload_id"])) for p in partials]
-        destination = self.gcs_bucket.blob(self._object_key(final_id))
-
-        compose_limit = 32
-        if len(sources) <= compose_limit:
-            destination.compose(sources)
-        else:
-            # Compose the first batch into destination, then chain.
-            destination.compose(sources[:compose_limit])
-            remaining = sources[compose_limit:]
-            while remaining:
-                batch = [destination, *remaining[: compose_limit - 1]]
-                destination.compose(batch)
-                remaining = remaining[compose_limit - 1 :]
-
-        self._write_info(
-            final_id,
-            {
-                "upload_id": final_id,
-                "upload_length": total_length,
-                "offset": total_length,
-                "metadata": metadata,
-                "created_at": datetime.now(UTC).isoformat(),
-                "expires_at": expires_at.isoformat() if expires_at else None,
-                "completed": True,
-                "is_partial": False,
-                "concat_partial_ids": partial_ids,
-                "parts": [],
-                "buffer_size": 0,
-            },
-        )
-        logger.info(
-            "GCS concatenate_uploads: merged %s partials into %s (%s bytes)",
-            len(partials),
-            final_id,
-            total_length,
-        )
-        return total_length
+        self._compose_blobs(sources, self._object_key(final_id))

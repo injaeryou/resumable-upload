@@ -6,23 +6,20 @@ the races that only exist when several server processes share one bucket.
 
 from __future__ import annotations
 
+import importlib
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from resumable_upload.server import TusServer
-
-boto3 = pytest.importorskip("boto3")
-moto = pytest.importorskip("moto")
+from tests.test_storage_gcs import FakeBlob, FakeGCSClient, mock_gcs_modules
 
 # S3 refuses to merge a non-last part below 5 MiB.
 MIN_PART = 5 * 1024 * 1024
 # UploadPartCopy copies at most 5 GiB per part.
 MAX_PART = 5 * 1024**3
-BIG = b"A" * MIN_PART
 TAIL = b"-tail"
-TOTAL = MIN_PART + len(TAIL)
 
 P1 = "11111111-1111-1111-1111-111111111111"
 P2 = "22222222-2222-2222-2222-222222222222"
@@ -35,7 +32,9 @@ def anyio_backend():
 
 
 @pytest.fixture
-def backend():
+def s3_backend():
+    boto3 = pytest.importorskip("boto3")
+    moto = pytest.importorskip("moto")
     from resumable_upload.storage.s3_storage import S3Storage
 
     with moto.mock_aws():
@@ -45,9 +44,53 @@ def backend():
 
 
 @pytest.fixture
-def rival(backend):
+def gcs_backend():
+    with mock_gcs_modules():
+        # Force reimport to pick up mocked modules
+        import resumable_upload.storage.gcs_storage as mod
+
+        importlib.reload(mod)
+        storage = mod.GCSStorage(
+            bucket="test-bucket", gcs_client=FakeGCSClient(), prefix="uploads", part_size=10
+        )
+        storage._flush_size = 10  # Override for testing (real GCS enforces 5MB minimum)
+        yield storage
+
+
+@pytest.fixture(params=["s3", "gcs"])
+def backend_name(request):
+    return request.param
+
+
+@pytest.fixture
+def backend(request, backend_name):
+    return request.getfixturevalue(f"{backend_name}_backend")
+
+
+@pytest.fixture
+def big(backend_name):
+    """Data for a partial that may come before another one in a final."""
+    return b"A" * (MIN_PART if backend_name == "s3" else 25)
+
+
+@pytest.fixture
+def s3_rival(s3_backend):
+    return type(s3_backend)(
+        bucket=s3_backend.bucket, s3_client=s3_backend.s3, prefix=s3_backend.prefix
+    )
+
+
+@pytest.fixture
+def gcs_rival(gcs_backend):
+    return type(gcs_backend)(
+        bucket=gcs_backend.bucket_name, gcs_client=gcs_backend.client, prefix=gcs_backend.prefix
+    )
+
+
+@pytest.fixture
+def rival(request, backend_name):
     """A second instance on the same bucket, as another server process has."""
-    return type(backend)(bucket=backend.bucket, s3_client=backend.s3, prefix=backend.prefix)
+    return request.getfixturevalue(f"{backend_name}_rival")
 
 
 @pytest.fixture
@@ -124,11 +167,11 @@ def _fill(storage, upload_id: str, data: bytes) -> None:
     storage.complete_upload(upload_id)
 
 
-def _pending_final(storage) -> None:
+def _pending_final(storage, big: bytes) -> None:
     """P1 complete, P2 created but empty, FINAL pending over both."""
-    _create(storage, P1, len(BIG))
+    _create(storage, P1, len(big))
     _create(storage, P2, len(TAIL))
-    _fill(storage, P1, BIG)
+    _fill(storage, P1, big)
     assert storage.concatenate_uploads(FINAL, [P1, P2], {}, allow_unfinished=True) is None
 
 
@@ -137,8 +180,8 @@ def _markers(storage) -> list[str]:
 
 
 class TestServer:
-    def test_pending_final_has_no_offset_or_length(self, server):
-        p1 = _create_partial(server, len(BIG))
+    def test_pending_final_has_no_offset_or_length(self, server, big):
+        p1 = _create_partial(server, len(big))
         p2 = _create_partial(server, len(TAIL))
 
         status, headers, _ = _post_final(server, [p1, p2])
@@ -152,14 +195,14 @@ class TestServer:
         assert "Upload-Offset" not in head
         assert "Upload-Length" not in head
 
-    def test_completing_last_partial_assembles_final(self, backend):
+    def test_completing_last_partial_assembles_final(self, backend, big):
         calls = []
         server = TusServer(
             storage=backend,
             base_path="/files",
             on_upload_complete=lambda upload_id, metadata, file_info: calls.append(upload_id),
         )
-        p1 = _create_partial(server, len(BIG))
+        p1 = _create_partial(server, len(big))
         p2 = _create_partial(server, len(TAIL))
         _, headers, _ = _post_final(server, [p1, p2])
         final = headers["Location"]
@@ -167,17 +210,17 @@ class TestServer:
         # Out of order: the merge must follow Upload-Concat, not completion.
         assert _patch(server, p2, TAIL) == 204
         assert calls == []
-        assert _patch(server, p1, BIG) == 204
+        assert _patch(server, p1, big) == 204
 
         status, head = _head(server, final)
         assert status == 200
-        assert head["Upload-Offset"] == str(TOTAL)
-        assert head["Upload-Length"] == str(TOTAL)
-        assert backend.read_file(_id(final)) == BIG + TAIL
+        assert head["Upload-Offset"] == str(len(big + TAIL))
+        assert head["Upload-Length"] == str(len(big + TAIL))
+        assert backend.read_file(_id(final)) == big + TAIL
         assert calls == [_id(final)]
 
-    def test_two_finals_sharing_a_partial_both_assemble(self, server):
-        shared = _create_partial(server, len(BIG))
+    def test_two_finals_sharing_a_partial_both_assemble(self, server, big):
+        shared = _create_partial(server, len(big))
         tail1 = _create_partial(server, 2)
         tail2 = _create_partial(server, 2)
         _patch(server, tail1, b"XX")
@@ -185,10 +228,10 @@ class TestServer:
         _, h1, _ = _post_final(server, [shared, tail1])
         _, h2, _ = _post_final(server, [shared, tail2])
 
-        assert _patch(server, shared, BIG) == 204
+        assert _patch(server, shared, big) == 204
 
-        assert server.storage.read_file(_id(h1["Location"])) == BIG + b"XX"
-        assert server.storage.read_file(_id(h2["Location"])) == BIG + b"YY"
+        assert server.storage.read_file(_id(h1["Location"])) == big + b"XX"
+        assert server.storage.read_file(_id(h2["Location"])) == big + b"YY"
 
     def test_delete_of_referenced_partial_is_refused_until_assembly(self, server):
         p = _create_partial(server, len(TAIL))
@@ -207,9 +250,9 @@ class TestServer:
         assert _patch(server, p, TAIL) == 204
         assert _head(server, final)[0] == 404
 
-    def test_declared_lengths_over_max_size_rejected(self, backend):
-        server = TusServer(storage=backend, base_path="/files", max_size=MIN_PART)
-        p1 = _create_partial(server, MIN_PART)
+    def test_declared_lengths_over_max_size_rejected(self, backend, big):
+        server = TusServer(storage=backend, base_path="/files", max_size=len(big))
+        p1 = _create_partial(server, len(big))
         p2 = _create_partial(server, 1)
 
         status, headers, _ = _post_final(server, [p1, p2])
@@ -308,8 +351,8 @@ class TestRacesAndFailures:
         assert backend.get_upload(FINAL)["completed"] is True
         assert backend.read_file(FINAL) == TAIL
 
-    def test_losing_assembler_reports_none(self, backend, rival, monkeypatch):
-        _pending_final(backend)
+    def test_losing_assembler_reports_none(self, backend, rival, monkeypatch, big):
+        _pending_final(backend, big)
         _fill(backend, P2, TAIL)
         merge = backend._merge_partials
         nested = []
@@ -323,13 +366,13 @@ class TestRacesAndFailures:
         monkeypatch.setattr(backend, "_merge_partials", merge_after_rival)
 
         assert backend.try_assemble_final(FINAL) is None
-        assert nested == ["running", TOTAL]
+        assert nested == ["running", len(big + TAIL)]
         assert backend.get_upload(FINAL)["completed"] is True
-        assert backend.read_file(FINAL) == BIG + TAIL
+        assert backend.read_file(FINAL) == big + TAIL
 
-    def test_concurrent_assemblies_in_one_process_merge_once(self, backend, monkeypatch):
+    def test_concurrent_assemblies_in_one_process_merge_once(self, backend, monkeypatch, big):
         # Every HEAD on a pending final tries to assemble it.
-        _pending_final(backend)
+        _pending_final(backend, big)
         _fill(backend, P2, TAIL)
         merge = backend._merge_partials
         merges = []
@@ -351,14 +394,14 @@ class TestRacesAndFailures:
                 assert [f.result(timeout=10) for f in others] == [None] * 5
             finally:
                 release.set()
-            assert first.result(timeout=10) == TOTAL
+            assert first.result(timeout=10) == len(big + TAIL)
 
         assert merges == [FINAL]
-        assert backend.read_file(FINAL) == BIG + TAIL
+        assert backend.read_file(FINAL) == big + TAIL
 
     @pytest.mark.parametrize("step", ["_merge_partials", "_write_info_if_unchanged"])
-    def test_failed_assembly_can_be_retried(self, backend, monkeypatch, step):
-        _pending_final(backend)
+    def test_failed_assembly_can_be_retried(self, backend, monkeypatch, big, step):
+        _pending_final(backend, big)
         _fill(backend, P2, TAIL)
 
         def fail(*args):
@@ -372,11 +415,11 @@ class TestRacesAndFailures:
                 with pytest.raises(RuntimeError, match="transient"):
                     backend.try_assemble_final(FINAL)
 
-        assert backend.try_assemble_final(FINAL) == TOTAL
+        assert backend.try_assemble_final(FINAL) == len(big + TAIL)
 
-    def test_unmergeable_partials_are_not_merged(self, backend, monkeypatch):
+    def test_unmergeable_partials_are_not_merged(self, backend, monkeypatch, big):
         # A deferred-length partial can outgrow the limit after creation.
-        _pending_final(backend)
+        _pending_final(backend, big)
         _fill(backend, P2, TAIL)
         merged = []
 
@@ -425,21 +468,19 @@ class TestRacesAndFailures:
         assert backend.read_file(_id(final)) == TAIL
         assert backend._list_keys(backend._pending_prefix(_id(p))) == []
 
-    def test_try_assemble_returns_total_when_commit_reported_lost(self, backend, monkeypatch):
-        _pending_final(backend)
+    def test_try_assemble_returns_total_when_commit_reported_lost(self, backend, monkeypatch, big):
+        _pending_final(backend, big)
         _fill(backend, P2, TAIL)
         write = backend._write_info_if_unchanged
         monkeypatch.setattr(
             backend, "_write_info_if_unchanged", lambda *args: write(*args) and False
         )
-        assert backend.try_assemble_final(FINAL) == TOTAL
+        assert backend.try_assemble_final(FINAL) == len(big + TAIL)
         assert "assembly_token" not in backend.get_upload(FINAL)
 
     def test_failed_recheck_during_creation_leaves_usable_pending_final(
         self, server, backend, monkeypatch
     ):
-        from botocore.exceptions import ClientError
-
         p = _create_partial(server, len(TAIL))
         put_marker, read = backend._put_marker, backend._read_info_versioned
         state = []
@@ -451,7 +492,7 @@ class TestRacesAndFailures:
         def fail_once_after_markers(upload_id):
             if state == ["armed"]:
                 state.append("failed")
-                raise ClientError({"Error": {"Code": "SlowDown", "Message": ""}}, "GetObject")
+                raise RuntimeError("transient")
             return read(upload_id)
 
         monkeypatch.setattr(backend, "_put_marker", put_then_arm)
@@ -467,8 +508,8 @@ class TestRacesAndFailures:
         assert _head(server, final)[1]["Upload-Offset"] == str(len(TAIL))
         assert backend.read_file(_id(final)) == TAIL
 
-    def test_final_deleted_during_merge_leaves_nothing(self, backend, monkeypatch):
-        _pending_final(backend)
+    def test_final_deleted_during_merge_leaves_nothing(self, backend, monkeypatch, big):
+        _pending_final(backend, big)
         _fill(backend, P2, TAIL)
         merge = backend._merge_partials
 
@@ -485,8 +526,8 @@ class TestRacesAndFailures:
         with pytest.raises(FileNotFoundError):
             backend.read_file(FINAL)
 
-    def test_final_deleted_after_merge_leaves_nothing(self, backend, monkeypatch):
-        _pending_final(backend)
+    def test_final_deleted_after_merge_leaves_nothing(self, backend, monkeypatch, big):
+        _pending_final(backend, big)
         _fill(backend, P2, TAIL)
         merge = backend._merge_partials
 
@@ -530,10 +571,10 @@ class TestRacesAndFailures:
         backend._put_marker(backend._pending_prefix(P1) + FINAL)
         assert backend.find_pending_finals_for_partial(P1) == []
 
-    def test_marker_failure_leaves_no_final(self, backend, monkeypatch):
+    def test_marker_failure_leaves_no_final(self, backend, monkeypatch, big):
         # The client never learns this id, so a leftover pending final would
         # block DELETE of its partials with nobody able to remove it.
-        _create(backend, P1, len(BIG))
+        _create(backend, P1, len(big))
         _create(backend, P2, len(TAIL))
         put_marker = backend._put_marker
         written = []
@@ -551,17 +592,17 @@ class TestRacesAndFailures:
         assert backend.get_upload(FINAL) is None
         assert _markers(backend) == []
 
-    def test_marker_failure_keeps_final_assembled_by_rival(self, backend, rival, monkeypatch):
-        _create(backend, P1, len(BIG))
+    def test_marker_failure_keeps_final_assembled_by_rival(self, backend, rival, monkeypatch, big):
+        _create(backend, P1, len(big))
         _create(backend, P2, len(TAIL))
         put_marker = backend._put_marker
         written = []
 
         def rival_assembles_before_second(key):
             if written:
-                _fill(rival, P1, BIG)
+                _fill(rival, P1, big)
                 _fill(rival, P2, TAIL)
-                assert rival.try_assemble_final(FINAL) == TOTAL
+                assert rival.try_assemble_final(FINAL) == len(big + TAIL)
                 raise RuntimeError("transient")
             written.append(key)
             put_marker(key)
@@ -571,12 +612,12 @@ class TestRacesAndFailures:
         with pytest.raises(RuntimeError, match="transient"):
             backend.concatenate_uploads(FINAL, [P1, P2], {}, allow_unfinished=True)
         assert backend.get_upload(FINAL)["completed"] is True
-        assert backend.read_file(FINAL) == BIG + TAIL
+        assert backend.read_file(FINAL) == big + TAIL
 
-    def test_marker_cleanup_failure_still_reports_assembly(self, backend, monkeypatch):
+    def test_marker_cleanup_failure_still_reports_assembly(self, backend, monkeypatch, big):
         # completed=True is already committed: raising here would lose
         # on_upload_complete for good.
-        _pending_final(backend)
+        _pending_final(backend, big)
         _fill(backend, P2, TAIL)
 
         def fail(key):
@@ -584,72 +625,171 @@ class TestRacesAndFailures:
 
         monkeypatch.setattr(backend, "_delete_key", fail)
 
-        assert backend.try_assemble_final(FINAL) == TOTAL
+        assert backend.try_assemble_final(FINAL) == len(big + TAIL)
         assert backend.find_pending_finals_for_partial(P1) == []
 
-    def test_markers_removed_after_assembly(self, backend):
-        _pending_final(backend)
+    def test_markers_removed_after_assembly(self, backend, big):
+        _pending_final(backend, big)
         assert len(_markers(backend)) == 2
         _fill(backend, P2, TAIL)
-        assert backend.try_assemble_final(FINAL) == TOTAL
+        assert backend.try_assemble_final(FINAL) == len(big + TAIL)
         assert _markers(backend) == []
 
-    def test_markers_removed_after_final_delete(self, backend):
-        _pending_final(backend)
+    def test_markers_removed_after_final_delete(self, backend, big):
+        _pending_final(backend, big)
         assert len(_markers(backend)) == 2
         backend.delete_upload(FINAL)
         assert _markers(backend) == []
 
-    def test_assembly_over_max_total_deletes_final(self, backend):
-        _pending_final(backend)
+    def test_assembly_over_max_total_deletes_final(self, backend, big):
+        _pending_final(backend, big)
         _fill(backend, P2, TAIL)
-        assert backend.try_assemble_final(FINAL, max_total=TOTAL - 1) is None
+        assert backend.try_assemble_final(FINAL, max_total=len(big + TAIL) - 1) is None
         assert backend.get_upload(FINAL) is None
         assert _markers(backend) == []
 
 
 class TestS3PartSizeRule:
     @pytest.mark.parametrize("length", [MIN_PART - 1, None])
-    def test_unmergeable_non_last_partial_rejected(self, backend, length):
-        _create(backend, P1, length)
-        _create(backend, P2, len(TAIL))
+    def test_unmergeable_non_last_partial_rejected(self, s3_backend, length):
+        _create(s3_backend, P1, length)
+        _create(s3_backend, P2, len(TAIL))
         with pytest.raises(ValueError, match="5 MiB"):
-            backend.concatenate_uploads(FINAL, [P1, P2], {}, allow_unfinished=True)
-        assert backend.get_upload(FINAL) is None
+            s3_backend.concatenate_uploads(FINAL, [P1, P2], {}, allow_unfinished=True)
+        assert s3_backend.get_upload(FINAL) is None
 
-    def test_small_non_last_partial_rejected_when_complete(self, backend):
-        _create(backend, P1, len(TAIL))
-        _create(backend, P2, len(TAIL))
-        _fill(backend, P1, TAIL)
-        _fill(backend, P2, TAIL)
+    def test_small_non_last_partial_rejected_when_complete(self, s3_backend):
+        _create(s3_backend, P1, len(TAIL))
+        _create(s3_backend, P2, len(TAIL))
+        _fill(s3_backend, P1, TAIL)
+        _fill(s3_backend, P2, TAIL)
         with pytest.raises(ValueError, match="5 MiB"):
-            backend.concatenate_uploads(FINAL, [P1, P2], {})
-        assert backend.get_upload(FINAL) is None
+            s3_backend.concatenate_uploads(FINAL, [P1, P2], {})
+        assert s3_backend.get_upload(FINAL) is None
 
     @pytest.mark.parametrize("last_length", [1, None])
-    def test_small_or_deferred_last_partial_accepted(self, backend, last_length):
-        _create(backend, P1, MIN_PART)
-        _create(backend, P2, last_length)
-        assert backend.concatenate_uploads(FINAL, [P1, P2], {}, allow_unfinished=True) is None
-        assert backend.get_upload(FINAL)["completed"] is False
+    def test_small_or_deferred_last_partial_accepted(self, s3_backend, last_length):
+        _create(s3_backend, P1, MIN_PART)
+        _create(s3_backend, P2, last_length)
+        assert s3_backend.concatenate_uploads(FINAL, [P1, P2], {}, allow_unfinished=True) is None
+        assert s3_backend.get_upload(FINAL)["completed"] is False
 
     @pytest.mark.parametrize("lengths", [(MAX_PART + 1, 1), (MIN_PART, MAX_PART + 1)])
-    def test_partial_over_copy_limit_rejected(self, backend, lengths):
-        _create(backend, P1, lengths[0])
-        _create(backend, P2, lengths[1])
+    def test_partial_over_copy_limit_rejected(self, s3_backend, lengths):
+        _create(s3_backend, P1, lengths[0])
+        _create(s3_backend, P2, lengths[1])
         with pytest.raises(ValueError, match="5 GiB"):
-            backend.concatenate_uploads(FINAL, [P1, P2], {}, allow_unfinished=True)
-        assert backend.get_upload(FINAL) is None
+            s3_backend.concatenate_uploads(FINAL, [P1, P2], {}, allow_unfinished=True)
+        assert s3_backend.get_upload(FINAL) is None
 
-    def test_partials_at_copy_limit_accepted(self, backend):
-        _create(backend, P1, MAX_PART)
-        _create(backend, P2, MAX_PART)
-        assert backend.concatenate_uploads(FINAL, [P1, P2], {}, allow_unfinished=True) is None
-        assert backend.get_upload(FINAL)["completed"] is False
+    def test_partials_at_copy_limit_accepted(self, s3_backend):
+        _create(s3_backend, P1, MAX_PART)
+        _create(s3_backend, P2, MAX_PART)
+        assert s3_backend.concatenate_uploads(FINAL, [P1, P2], {}, allow_unfinished=True) is None
+        assert s3_backend.get_upload(FINAL)["completed"] is False
 
-    def test_marker_listing_spans_pages(self, backend):
+    def test_marker_listing_spans_pages(self, s3_backend):
         # list_objects_v2 returns at most 1000 keys per page.
-        prefix = backend._pending_prefix(P1)
+        prefix = s3_backend._pending_prefix(P1)
         for i in range(1001):
-            backend._put_marker(f"{prefix}{i:04}")
-        assert len(backend._list_keys(prefix)) == 1001
+            s3_backend._put_marker(f"{prefix}{i:04}")
+        assert len(s3_backend._list_keys(prefix)) == 1001
+
+
+GCS_PARTIALS = [f"{i:08}-0000-0000-0000-000000000000" for i in range(40)]
+GCS_DATA = bytes(range(40))
+
+
+def _gcs_final_over_40_partials(storage) -> None:
+    """More partials than one compose call takes; all complete, FINAL pending."""
+    for pid in GCS_PARTIALS:
+        _create(storage, pid, 1)
+    assert storage.concatenate_uploads(FINAL, GCS_PARTIALS, {}, allow_unfinished=True) is None
+    for i, pid in enumerate(GCS_PARTIALS):
+        _fill(storage, pid, GCS_DATA[i : i + 1])
+
+
+def _compose_tmp_keys(storage) -> list[str]:
+    return [k for k in storage._list_keys("") if "_compose_tmp" in k]
+
+
+class TestGCSCompose:
+    @pytest.mark.parametrize("rival_after", [0, 1, 2])
+    def test_gcs_concurrent_merge_over_32_partials(
+        self, gcs_backend, gcs_rival, monkeypatch, rival_after
+    ):
+        _gcs_final_over_40_partials(gcs_backend)
+        compose = FakeBlob.compose
+        calls = []
+        rival = []
+        snapshots = []
+
+        def compose_with_rival(blob, sources):
+            if len(calls) == rival_after and not rival:
+                rival.append("running")
+                rival.append(gcs_rival.try_assemble_final(FINAL))
+            compose(blob, sources)
+            calls.append(blob.name)
+            if len(rival) == 2:
+                snapshots.append(gcs_backend.read_file(FINAL))
+
+        monkeypatch.setattr(FakeBlob, "compose", compose_with_rival)
+
+        assert gcs_backend.try_assemble_final(FINAL) is None
+        assert rival == ["running", 40]
+        # Committed by the rival: must stay whole while the loser goes on merging.
+        assert set(snapshots) == {GCS_DATA}
+        assert calls.count(gcs_backend._object_key(FINAL)) == 2  # once per assembler
+        assert gcs_backend.get_upload(FINAL)["completed"] is True
+        assert gcs_backend.read_file(FINAL) == GCS_DATA
+        assert _compose_tmp_keys(gcs_backend) == []
+
+    @pytest.mark.parametrize("failing_call", [2, 3])
+    def test_gcs_failed_compose_cleans_up_intermediates(
+        self, gcs_backend, monkeypatch, failing_call
+    ):
+        _gcs_final_over_40_partials(gcs_backend)
+        compose = FakeBlob.compose
+        calls = []
+
+        def compose_then_lose_response(blob, sources):
+            compose(blob, sources)
+            calls.append(blob.name)
+            if len(calls) == failing_call:
+                raise RuntimeError("transient")
+
+        monkeypatch.setattr(FakeBlob, "compose", compose_then_lose_response)
+
+        assert gcs_backend.try_assemble_final(FINAL) is None
+        assert len(calls) == failing_call
+        assert gcs_backend.get_upload(FINAL)["completed"] is False
+        assert _compose_tmp_keys(gcs_backend) == []
+
+        assert gcs_backend.try_assemble_final(FINAL) == 40
+        assert gcs_backend.read_file(FINAL) == GCS_DATA
+
+    def test_gcs_failed_intermediate_cleanup_does_not_fail_the_merge(
+        self, gcs_backend, monkeypatch, caplog
+    ):
+        _gcs_final_over_40_partials(gcs_backend)
+        delete = FakeBlob.delete
+        failed = []
+
+        def refuse_intermediates(blob):
+            if "._compose_tmp." in blob.name:
+                failed.append(blob.name)
+                raise RuntimeError("transient")
+            delete(blob)
+
+        monkeypatch.setattr(FakeBlob, "delete", refuse_intermediates)
+
+        assert gcs_backend.try_assemble_final(FINAL) == 40
+        assert gcs_backend.read_file(FINAL) == GCS_DATA
+        # One failure does not stop the others from being tried.
+        assert sorted(failed) == _compose_tmp_keys(gcs_backend)
+        assert len(failed) == 2
+        assert all(name in caplog.text for name in failed)
+
+        strict = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+        assert gcs_backend.concatenate_uploads(strict, GCS_PARTIALS, {}) == 40
+        assert gcs_backend.read_file(strict) == GCS_DATA
