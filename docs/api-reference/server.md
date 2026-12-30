@@ -68,7 +68,7 @@ from resumable_upload import TusServer
 
 Two more are advertised conditionally:
 
-- `concatenation-unfinished` — when the storage backend sets `supports_unfinished_concat` (SQLite does)
+- `concatenation-unfinished` — when the storage backend sets `supports_unfinished_concat` (SQLite, S3)
 - `checksum-trailer` — when constructed with `supports_checksum_trailer=True`
 
 ### Security Defaults

@@ -49,6 +49,7 @@ resumable_upload/
 │   ├── __init__.py        — re-exports Storage, SQLiteStorage, S3/GCS/Azure (lazy)
 │   ├── base.py            — Storage ABC; sync interface + *_async surface (defaults to asyncio.to_thread)
 │   ├── sqlite_storage.py  — SQLiteStorage (default)
+│   ├── _concat.py         — UnfinishedConcatMixin: concatenation-unfinished for the cloud backends
 │   ├── s3_storage.py      — S3 backend (optional, boto3)
 │   ├── gcs_storage.py     — GCS backend (optional, google-cloud-storage)
 │   └── azure_storage.py   — Azure backend (optional, azure-storage-blob)

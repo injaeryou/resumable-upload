@@ -55,7 +55,7 @@ final_url = client.create_final_upload(
 
 ## Unfinished concatenation (`concatenation-unfinished`)
 
-On backends that support it (SQLite does), a final upload may be POSTed **while
+On backends that support it (SQLite, S3), a final upload may be POSTed **while
 its partials are still uploading**:
 
 - `POST` with `Upload-Concat: final;<urls>` over incomplete partials returns
@@ -73,8 +73,24 @@ its partials are still uploading**:
 
 The extension token `concatenation-unfinished` is advertised in
 `Tus-Extension` only when the storage backend sets
-`supports_unfinished_concat = True`. Cloud backends keep the strict behavior
+`supports_unfinished_concat = True`. GCS and Azure keep the strict behavior
 (`400` on incomplete partials) for now.
+
+### S3 requirements
+
+- Every partial except the last must declare a length of at least 5 MiB, because
+  S3 refuses to merge smaller parts. A final over a smaller or deferred-length
+  non-last partial is rejected with `400`, whether or not the partials are
+  complete.
+- No partial, the last one included, may be larger than 5 GiB, the most S3 can
+  copy into one part. A final over a partial with a larger declared length is
+  rejected with `400`. A deferred-length last partial is accepted, but if it
+  grows past 5 GiB the final can never be assembled and stays pending.
+- The credentials need `s3:ListBucket` on the bucket for partial uploads. The
+  server lists the finals waiting on a partial when that partial completes or is
+  deleted; without the permission, those requests fail. This also applies to
+  strict concatenation and the client's `parallel_uploads`, which worked without
+  the permission in earlier versions.
 
 ## Examples
 

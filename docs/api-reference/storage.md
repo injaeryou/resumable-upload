@@ -34,6 +34,8 @@ from resumable_upload import SQLiteStorage
 
 The cloud backends (`S3Storage`, `GCSStorage`, `AzureBlobStorage`) implement the same contract using the appropriate native primitive (multipart upload-part-copy, GCS `compose`, Azure block list). Partial uploads created by the client carry an `is_partial` flag; the server never fires `on_upload_complete` for partials individually — only for the final merged upload.
 
+`SQLiteStorage` and `S3Storage` also support `concatenation-unfinished`: with `allow_unfinished=True`, `concatenate_uploads()` accepts incomplete partials and returns `None` until the final is assembled. See [Concatenation & Parallel Uploads](../advanced-usage/concatenation.md#unfinished-concatenation-concatenation-unfinished).
+
 ### Deferred Length
 
 The default implementation of `set_upload_length(upload_id, upload_length)` raises `NotImplementedError`. `SQLiteStorage` (and the cloud backends) override it to commit the final length when the client sends `Upload-Defer-Length: 1` at creation and later sends `Upload-Length: N` on a PATCH — the first one, or a later one after data PATCHes that carried no length.
@@ -119,7 +121,9 @@ Each upload maps to an S3 multipart upload. Chunks are buffered until `part_size
 
 For small files (all data fits in the buffer), a single `PutObject` is used instead.
 
-Concatenation is implemented via `UploadPartCopy` so partial-to-final merge happens entirely on the S3 side.
+Concatenation is implemented via `UploadPartCopy` so partial-to-final merge happens entirely on the S3 side. Every partial except the last must be at least 5 MiB; otherwise `concatenate_uploads()` raises `ValueError` (`400`).
+
+While a final upload waits for unfinished partials, each partial has an empty marker object at `{prefix}/{partial_id}.pending/{final_id}`. Finding them requires the `s3:ListBucket` permission.
 
 `update_offset_atomic()` writes the offset back under an `If-Match` on the info object's ETag, so a concurrent writer on another node loses with `412` and gets `False` instead of silently overwriting the winner. Note that `write_chunk()` rewrites the same info object unconditionally, so the CAS only serializes the offset write itself — two PATCHes racing across processes still need a [lock backend](../operations/locks.md).
 
