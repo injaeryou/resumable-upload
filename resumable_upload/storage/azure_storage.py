@@ -62,7 +62,7 @@ class AzureBlobStorage(UnfinishedConcatMixin, Storage):
             prefix: Key prefix for all blobs (no trailing slash)
             part_size: Target block size for staged uploads (default 8MB)
         """
-        super().__init__()
+        self._init_unfinished_concat()
         if container_client is not None:
             self.container_client = container_client
         elif connection_string:

@@ -1365,3 +1365,49 @@ class TestExpiredPendingFinal:
         assert status == 204
         assert backend.get_upload(_id(final))["completed"]
         assert completed == [_id(final)]
+
+
+class Other:
+    def __init__(self, required):
+        self.required = required
+
+
+def _mixed_storage(client):
+    from resumable_upload.storage.s3_storage import S3Storage
+
+    class Mixed(S3Storage, Other):
+        def __init__(self, s3_client):
+            S3Storage.__init__(self, bucket="test-bucket", s3_client=s3_client, prefix="uploads")
+            Other.__init__(self, "x")
+
+    return Mixed(client)
+
+
+@pytest.fixture
+def mixed_backend():
+    boto3 = pytest.importorskip("boto3")
+    moto = pytest.importorskip("moto")
+    with moto.mock_aws():
+        client = boto3.client("s3", region_name="us-east-1")
+        client.create_bucket(Bucket="test-bucket")
+        yield _mixed_storage(client)
+
+
+class TestCooperativeBaseWithArguments:
+    def test_subclass_constructs_when_other_base_needs_an_argument(self):
+        boto3 = pytest.importorskip("boto3")
+        moto = pytest.importorskip("moto")
+        with moto.mock_aws():
+            client = boto3.client("s3", region_name="us-east-1")
+            client.create_bucket(Bucket="test-bucket")
+            storage = _mixed_storage(client)
+        assert storage.required == "x"
+
+    def test_pending_final_assembles_after_partial_completes(self, mixed_backend):
+        _create(mixed_backend, P1, len(TAIL))
+        _write(mixed_backend, P1, TAIL)
+        assert mixed_backend.concatenate_uploads(FINAL, [P1], {}, allow_unfinished=True) is None
+
+        mixed_backend.complete_upload(P1)
+        assert mixed_backend.try_assemble_final(FINAL) == len(TAIL)
+        assert mixed_backend.read_file(FINAL) == TAIL
