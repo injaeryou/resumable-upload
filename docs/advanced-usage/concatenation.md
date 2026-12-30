@@ -41,7 +41,7 @@ final_url = client.create_final_upload(
 )
 ```
 
-`create_partial_upload()` performs a complete upload of the given file and tags it `Upload-Concat: partial`. `create_final_upload()` issues a POST with `Upload-Concat: final;<url1> <url2> ...`; the server merges the partials in order. If some are still incomplete, any bundled backend answers `201` and the final stays pending until they complete (see [below](#unfinished-concatenation-concatenation-unfinished)); a backend without that extension answers `400`.
+`create_partial_upload()` performs a complete upload of the given file and tags it `Upload-Concat: partial`. `create_final_upload()` issues a POST with `Upload-Concat: final;<url1> <url2> ...`; the server merges the partials in order. If some are still incomplete, every bundled backend accepts the final (`201`) and it stays pending until they complete (see [below](#unfinished-concatenation-concatenation-unfinished)), except that the [S3](#s3-requirements) and [Azure](#azure-requirements) size limits can still answer `400`; a backend without that extension answers `400`.
 
 ## Server-side semantics
 

@@ -62,7 +62,7 @@ class S3Storage(UnfinishedConcatMixin, Storage):
             part_size: Target part size for multipart uploads (default 8MB).
                 Actual flush threshold is max(part_size, 5MB) to satisfy S3 constraints.
         """
-        super().__init__()
+        self._init_unfinished_concat()
         self.bucket = bucket
         self.s3 = s3_client or boto3.client("s3")
         self.prefix = prefix.strip("/")

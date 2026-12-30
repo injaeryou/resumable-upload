@@ -66,7 +66,7 @@ class GCSStorage(UnfinishedConcatMixin, Storage):
                 Actual flush threshold is max(part_size, 5MB) to limit the number
                 of part objects created (relevant for the 32-object compose limit).
         """
-        super().__init__()
+        self._init_unfinished_concat()
         self.client = gcs_client or gcs_lib.Client()
         self.gcs_bucket = self.client.bucket(bucket)
         self.bucket_name = bucket

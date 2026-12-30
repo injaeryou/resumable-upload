@@ -24,8 +24,8 @@ class UnfinishedConcatMixin(Storage):
 
     supports_unfinished_concat = True
 
-    def __init__(self) -> None:
-        super().__init__()
+    def _init_unfinished_concat(self) -> None:
+        """Set up the per-instance state. Called by each backend's constructor."""
         # Finals this instance is merging right now.
         self._assembling: set[str] = set()
         self._assembling_lock = threading.Lock()
