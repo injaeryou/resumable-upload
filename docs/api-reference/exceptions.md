@@ -1,5 +1,5 @@
 ---
-description: "API reference for TUS exceptions (TusCommunicationError, TusUploadFailed, TusHookError) and file fingerprinting."
+description: "API reference for TUS exceptions (TusCommunicationError, TusUploadFailed, TusUploadCancelled, TusHookError) and file fingerprinting."
 ---
 
 # Exceptions & Utilities
@@ -7,7 +7,12 @@ description: "API reference for TUS exceptions (TusCommunicationError, TusUpload
 ## Exceptions
 
 ```python
-from resumable_upload.exceptions import TusCommunicationError, TusUploadFailed, TusHookError
+from resumable_upload.exceptions import (
+    TusCommunicationError,
+    TusHookError,
+    TusUploadCancelled,
+    TusUploadFailed,
+)
 ```
 
 ### Client Exceptions
@@ -15,7 +20,8 @@ from resumable_upload.exceptions import TusCommunicationError, TusUploadFailed, 
 | Exception | Raised when |
 |-----------|-------------|
 | `TusCommunicationError` | HTTP/network error during create, HEAD, DELETE, or server info requests (create and HEAD after their retries run out) |
-| `TusUploadFailed` | Chunk upload fails after all retry attempts, the server keeps answering `409` (`status_code` 409), or upload is cancelled via `stop_event` / `on_should_retry=False` on a chunk (a vetoed `HEAD` or `POST` raises its `TusCommunicationError`) |
+| `TusUploadFailed` | Chunk upload fails after all retry attempts, the server keeps answering `409` (`status_code` 409), or `on_should_retry=False` on a chunk (a vetoed `HEAD` or `POST` raises its `TusCommunicationError`) |
+| `TusUploadCancelled` | The upload's `stop_event` was set. Subclass of `TusUploadFailed`; `upload_url` is the upload to resume (`None` if none was created yet, or for a parallel upload) |
 
 `TusUploadFailed` is a subclass of `TusCommunicationError`.
 

@@ -2,6 +2,7 @@
 
 import os
 import ssl
+import threading
 from collections.abc import Callable
 from typing import IO, Any
 from urllib.error import HTTPError, URLError
@@ -14,7 +15,7 @@ from resumable_upload.client.parallel import ParallelUploadMixin
 from resumable_upload.client.protocol import ProtocolMixin
 from resumable_upload.client.stats import UploadStats
 from resumable_upload.client.uploader import Uploader
-from resumable_upload.exceptions import TusCommunicationError
+from resumable_upload.exceptions import TusCommunicationError, TusUploadCancelled
 from resumable_upload.fingerprint import Fingerprint
 from resumable_upload.url_storage import FileURLStorage, URLStorage
 
@@ -140,6 +141,7 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
         stop_at: int | None = None,
         parallel_uploads: int = 1,
         metadata_for_partial_uploads: dict[str, str] | None = None,
+        stop_event: threading.Event | None = None,
     ) -> str:
         """Upload a file to the server.
 
@@ -155,6 +157,9 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
                 concatenation extension. Requires ``file_path`` (streams are
                 not split) and is incompatible with ``stop_at``. Server must
                 support the concatenation extension.
+            stop_event: Set it (from another thread) to stop the upload before
+                its next chunk, or during a retry wait; raises
+                ``TusUploadCancelled``, whose ``upload_url`` resumes it.
 
         Returns:
             URL of the uploaded file
@@ -175,6 +180,9 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
         if file_path and not os.path.exists(file_path):
             raise FileNotFoundError(f"File not found: {file_path}")
 
+        if stop_event is not None and stop_event.is_set():
+            raise TusUploadCancelled()
+
         if parallel_uploads > 1:
             if file_path is None:
                 raise ValueError("parallel_uploads requires file_path (streams are not split)")
@@ -186,6 +194,7 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
                 parallel_uploads,
                 progress_callback,
                 metadata_for_partial_uploads=metadata_for_partial_uploads,
+                stop_event=stop_event,
             )
             # The final (merged) upload URL is only known once concatenation
             # happens — fire the callback here, not before the early return.
@@ -240,6 +249,7 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
                 on_should_retry=self.on_should_retry,
                 override_patch_method=self.override_patch_method,
                 add_request_id=self.add_request_id,
+                stop_event=stop_event,
             )
 
         uploader: Uploader | None = None
@@ -258,7 +268,7 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
 
         # Create upload if no (usable) stored URL
         if not upload_url:
-            upload_url = self._create_upload(file_size, metadata)
+            upload_url = self._create_upload(file_size, metadata, stop_event=stop_event)
             if self.store_url:
                 assert self.url_storage is not None
                 assert fingerprint is not None
@@ -282,6 +292,7 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
         upload_url: str = "",
         file_stream: IO | None = None,
         progress_callback: Callable[[UploadStats], None] | None = None,
+        stop_event: threading.Event | None = None,
     ) -> str:
         """Resume an interrupted upload.
 
@@ -290,6 +301,7 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
             upload_url: URL of the existing upload
             file_stream: File stream to upload (alternative to file_path)
             progress_callback: Optional callback function that receives UploadStats
+            stop_event: Stops the upload like ``upload_file``'s ``stop_event``
 
         Returns:
             URL of the uploaded file
@@ -320,6 +332,7 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
             on_should_retry=self.on_should_retry,
             override_patch_method=self.override_patch_method,
             add_request_id=self.add_request_id,
+            stop_event=stop_event,
         )
 
         try:
@@ -364,6 +377,7 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
         initial_data: bytes | None = None,
         extra_headers: dict[str, str] | None = None,
         defer_length: bool = False,
+        stop_event: threading.Event | None = None,
     ) -> str:
         """Create a new upload on the server.
 
@@ -409,7 +423,7 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
 
         # Checked after the retries: the server created an upload, so posting
         # again would only leave more of them behind.
-        location = self._retrying(attempt)
+        location = self._retrying(attempt, stop_event)
         if not location:
             raise TusCommunicationError("Server did not return Location header")
 
@@ -496,6 +510,7 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
         upload_url: str | None = None,
         metadata: dict[str, str] | None = None,
         chunk_size: int | float | None = None,
+        stop_event: threading.Event | None = None,
     ) -> Uploader:
         """Create an Uploader instance for fine-grained upload control.
 
@@ -505,6 +520,7 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
             upload_url: Existing upload URL (if None, creates new upload)
             metadata: Optional metadata dictionary (only used if creating new upload)
             chunk_size: Optional chunk size override
+            stop_event: Passed to the ``Uploader``; also ends a creation retry wait
 
         Returns:
             Uploader instance
@@ -536,7 +552,7 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
             metadata = metadata or {}
             if "filename" not in metadata and file_path:
                 metadata["filename"] = os.path.basename(file_path)
-            upload_url = self._create_upload(file_size, metadata)
+            upload_url = self._create_upload(file_size, metadata, stop_event=stop_event)
             if self.on_upload_url_available is not None:
                 self.on_upload_url_available(upload_url)
 
@@ -559,6 +575,7 @@ class TusClient(ProtocolMixin, ConcatenationMixin, ParallelUploadMixin):
             on_should_retry=self.on_should_retry,
             override_patch_method=self.override_patch_method,
             add_request_id=self.add_request_id,
+            stop_event=stop_event,
         )
 
     def find_previous_uploads(

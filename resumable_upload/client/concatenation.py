@@ -4,6 +4,7 @@ Mixed into :class:`TusClient`. Holds the partial-upload + final-creation
 helpers that implement the concatenation extension on the client side.
 """
 
+import threading
 from collections.abc import Callable
 from typing import IO
 from urllib.error import HTTPError, URLError
@@ -25,6 +26,7 @@ class ConcatenationMixin(_ClientAttrs):
         file_stream: IO | None = None,
         metadata: dict[str, str] | None = None,
         progress_callback: Callable[[UploadStats], None] | None = None,
+        stop_event: threading.Event | None = None,
     ) -> str:
         """Create and fully upload a partial upload (TUS concatenation extension).
 
@@ -36,6 +38,7 @@ class ConcatenationMixin(_ClientAttrs):
             file_stream: File stream to upload (alternative to file_path).
             metadata: Optional metadata dictionary sent on creation.
             progress_callback: Optional callback that receives UploadStats.
+            stop_event: Stops the upload like ``upload_file``'s ``stop_event``.
 
         Returns:
             URL of the completed partial upload.
@@ -49,6 +52,7 @@ class ConcatenationMixin(_ClientAttrs):
             file_size,
             metadata or {},
             extra_headers={"Upload-Concat": "partial"},
+            stop_event=stop_event,
         )
 
         uploader = Uploader(
@@ -68,6 +72,7 @@ class ConcatenationMixin(_ClientAttrs):
             on_should_retry=self.on_should_retry,
             override_patch_method=self.override_patch_method,
             add_request_id=self.add_request_id,
+            stop_event=stop_event,
         )
         try:
             uploader.upload(progress_callback=progress_callback)

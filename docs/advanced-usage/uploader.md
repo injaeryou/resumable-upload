@@ -23,25 +23,27 @@ uploader.close()
 
 ## Cancellation via `stop_event`
 
-Pass a `threading.Event` to cancel an upload cleanly from another thread:
+The counterpart of tus-js-client's `abort()`. Pass a `threading.Event` (an `asyncio.Event` for `AsyncTusClient`) to `upload_file()`, `resume_upload()`, `create_uploader()` or `create_partial_upload()`, or to an `Uploader` directly, and set it from another thread or task:
 
 ```python
 import threading
-from resumable_upload.client.uploader import Uploader
+from resumable_upload import TusClient, TusUploadCancelled
 
+client = TusClient("http://localhost:8080/files")
 stop = threading.Event()
 
-uploader = Uploader(
-    url=upload_url,
-    file_path="large_file.bin",
-    stop_event=stop,
-)
-
-# From another thread:
-stop.set()  # Interrupts the retry wait and raises TusUploadFailed("cancelled")
+try:
+    url = client.upload_file("large_file.bin", stop_event=stop)  # stop.set() elsewhere
+except TusUploadCancelled as e:
+    if e.upload_url:  # continue later; the server keeps the bytes it has
+        client.resume_upload("large_file.bin", e.upload_url)
 ```
 
-The event is checked during retry waits, so cancellation is responsive even on slow connections.
+- Setting the event stops the upload before its next chunk and ends any retry wait (chunk `PATCH`, offset `HEAD`, creation `POST`). Set before the call, nothing is sent.
+- The async client aborting a creation `POST` in flight may leave an empty upload on the server, as tus-js-client does; a server with the expiration extension removes it once it expires.
+- The sync client finishes a request already on the wire (at most one `chunk_size`, bounded by `timeout`): a blocking socket cannot be aborted safely from another thread. The async client aborts the request in flight; cancelling its task works too.
+- It raises `TusUploadCancelled`, a `TusUploadFailed`, so existing handlers still catch it. `upload_url` is the upload to pass to `resume_upload()`; it is `None` when no upload was created yet, and for a `parallel_uploads=N` upload, whose partials resume with `store_url=True`.
+- A stored URL (`store_url=True`) is kept, so the next `upload_file()` resumes. To discard the upload on the server too, as tus-js-client's `abort(true)` does, call `client.delete_upload(e.upload_url)`.
 
 ## Connection Reuse
 

@@ -56,10 +56,13 @@ client.upload_file(
     stop_at=None,
     parallel_uploads=1,
     metadata_for_partial_uploads=None,
+    stop_event=None,
 ) -> str
 ```
 
 Upload a file. Returns the upload URL.
+
+`stop_event` (a `threading.Event`; `asyncio.Event` on `AsyncTusClient`) cancels the upload with `TusUploadCancelled`; `resume_upload()`, `create_uploader()` and `create_partial_upload()` accept it too. See [Cancellation](../advanced-usage/uploader.md#cancellation-via-stop_event).
 
 - `stop_at` (int): Stop upload at this byte offset (for partial uploads). Clamped to file size automatically.
 - `parallel_uploads` (int): When `> 1`, splits the file into N byte ranges, uploads each as a TUS partial upload concurrently, and merges them server-side via the `concatenation` extension. Requires `file_path` (streams cannot be split) and is incompatible with `stop_at`. The server must support `concatenation`.
@@ -68,7 +71,7 @@ Upload a file. Returns the upload URL.
 #### `resume_upload`
 
 ```python
-client.resume_upload(file_path=None, upload_url="", file_stream=None, progress_callback=None) -> str
+client.resume_upload(file_path=None, upload_url="", file_stream=None, progress_callback=None, stop_event=None) -> str
 ```
 
 Resume an interrupted upload from its current server offset.
@@ -217,7 +220,7 @@ Typically obtained via `TusClient.create_uploader()`. Keeps one connection for t
 | `max_retries` | int | `0` | Retry attempts per chunk `PATCH` and per offset `HEAD` |
 | `retry_delay` | float | `1.0` | Base retry delay in seconds |
 | `timeout` | float | `30.0` | Per-request timeout in seconds |
-| `stop_event` | threading.Event | `None` | When set, interrupts a retry wait (of a `PATCH` or `HEAD`) and raises `TusUploadFailed`. Useful for cancellation in threaded applications. |
+| `stop_event` | threading.Event | `None` | When set, stops before the next chunk and interrupts a retry wait (of a `PATCH` or `HEAD`), raising `TusUploadCancelled`. Useful for cancellation in threaded applications. |
 | `before_request` / `after_response` / `on_should_retry` | Callable | `None` | Same hooks as `TusClient`; forwarded automatically when the uploader is created via `TusClient.create_uploader()`. |
 | `metadata_encoding` | str | `"utf-8"` | Encoding used before base64 for `Upload-Metadata` values |
 | `headers` | dict | `None` | Extra headers sent on every request |

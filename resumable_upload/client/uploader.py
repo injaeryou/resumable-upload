@@ -16,7 +16,7 @@ from urllib.request import Request, getproxies, proxy_bypass, urlopen
 from resumable_upload.client import _protocol
 from resumable_upload.client._mixin_base import _TRANSPORT_ERRORS, drain_http_error
 from resumable_upload.client.stats import UploadStats
-from resumable_upload.exceptions import TusCommunicationError, TusUploadFailed
+from resumable_upload.exceptions import TusCommunicationError, TusUploadCancelled, TusUploadFailed
 
 # What urlopen's default opener sends; HEAD/PATCH bypass the opener, and a
 # request with no User-Agent at all trips common WAF rules.
@@ -98,7 +98,8 @@ class Uploader:
             retry_delay: Base delay between retry attempts in seconds (default: 1.0)
             ssl_context: Optional SSL context for TLS connections
             timeout: Request timeout in seconds (default: 30.0)
-            stop_event: Optional threading.Event; when set, retry waits are interrupted
+            stop_event: Optional threading.Event; when set, the upload stops before
+                the next chunk and any retry wait ends, raising ``TusUploadCancelled``
             override_patch_method: Send PATCH as POST + ``X-HTTP-Method-Override``
             add_request_id: Unique ``X-Request-ID`` per request (user header wins)
 
@@ -276,6 +277,8 @@ class Uploader:
         """
         attempt = 0
         while True:
+            if self._stop_event.is_set():
+                raise TusUploadCancelled(upload_url=self.url)
             try:
                 return self._get_offset_once()
             except TusCommunicationError as e:
@@ -283,7 +286,7 @@ class Uploader:
                     raise
                 delay = _protocol.retry_delay(self.retry_delay, attempt)
                 if self._stop_event.wait(timeout=delay):
-                    raise TusUploadFailed("Upload cancelled via stop_event") from e
+                    raise TusUploadCancelled(upload_url=self.url) from e
                 attempt += 1
 
     def _get_offset_once(self) -> int:
@@ -448,7 +451,7 @@ class Uploader:
                     # Exponential backoff capped at 60 seconds; interruptible via stop_event
                     delay = _protocol.retry_delay(self.retry_delay, attempt)
                     if self._stop_event.wait(timeout=delay):
-                        raise TusUploadFailed("Upload cancelled via stop_event") from e
+                        raise TusUploadCancelled(upload_url=self.url) from e
                 else:
                     # All retries failed
                     with self.stats_lock:
@@ -492,6 +495,9 @@ class Uploader:
         Raises:
             TusUploadFailed: If upload fails
         """
+        if self._stop_event.is_set():
+            raise TusUploadCancelled(upload_url=self.url)
+
         if self.offset >= self.file_size:
             return False
 
@@ -535,6 +541,11 @@ class Uploader:
         max_offset = min(stop_at, self.file_size) if stop_at is not None else self.file_size
 
         while self.offset < max_offset:
+            # Checked between chunks only: a request already on the wire is
+            # finished, since a blocking socket cannot be aborted safely.
+            if self._stop_event.is_set():
+                raise TusUploadCancelled(upload_url=self.url)
+
             chunk_size = min(self.chunk_size, max_offset - self.offset)
             self._file_handle.seek(self.offset)
             chunk = self._file_handle.read(chunk_size)

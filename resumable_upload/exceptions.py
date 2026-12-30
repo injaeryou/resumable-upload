@@ -30,6 +30,22 @@ class TusUploadFailed(TusCommunicationError):
     pass
 
 
+class TusUploadCancelled(TusUploadFailed):
+    """Raised when an upload stops because its ``stop_event`` was set.
+
+    Attributes:
+        upload_url (str | None): The upload to pass to ``resume_upload`` to
+            continue; ``None`` when no upload was created yet, or for a
+            parallel upload (resume that with ``store_url=True``).
+    """
+
+    def __init__(
+        self, message: str = "Upload cancelled via stop_event", upload_url: str | None = None
+    ):
+        super().__init__(message)
+        self.upload_url = upload_url
+
+
 class TusHookError(Exception):
     """Exception raised in server hooks to reject a request with a specific HTTP status.
 

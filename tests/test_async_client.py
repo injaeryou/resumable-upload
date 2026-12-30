@@ -89,10 +89,11 @@ async def test_async_uploader_stop_event_cancels_without_retries(asgi_base):
         url = r.headers["Location"]
         stop = asyncio.Event()
         stop.set()
-        up = await AsyncUploader.open(
-            c, url, file_stream=io.BytesIO(payload), chunk_size=16_384, stop_event=stop
-        )
+        # The opening HEAD is aborted too, so the cancel can surface from open().
         with pytest.raises(TusUploadFailed, match="cancelled via stop_event"):
+            up = await AsyncUploader.open(
+                c, url, file_stream=io.BytesIO(payload), chunk_size=16_384, stop_event=stop
+            )
             await up.upload()
 
 

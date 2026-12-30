@@ -237,7 +237,7 @@ final_url = client.create_final_upload(
 - 중단된 업로드 재개 (세션 내 및 세션 간) — [Resume & Partial Uploads](https://resumable-upload.injaeryou.dev/advanced-usage/resume/)
 - Concatenation 확장 + `parallel_uploads=N` — [Concatenation & Parallel Uploads](https://resumable-upload.injaeryou.dev/advanced-usage/concatenation/)
 - 트레이싱·재시도 훅 — [Observability & Retry Gating](https://resumable-upload.injaeryou.dev/advanced-usage/observability/)
-- `Uploader`를 통한 청크 단위 제어 + `stop_event` 취소 — [Low-Level Uploader](https://resumable-upload.injaeryou.dev/advanced-usage/uploader/)
+- `Uploader`를 통한 청크 단위 제어, `stop_event`로 모든 업로드 취소 (`TusUploadCancelled`에 이어 올릴 URL 포함) — [Low-Level Uploader](https://resumable-upload.injaeryou.dev/advanced-usage/uploader/)
 - 웹 프레임워크 통합: [Flask](https://resumable-upload.injaeryou.dev/web-frameworks/flask/), [FastAPI](https://resumable-upload.injaeryou.dev/web-frameworks/fastapi/), [Django](https://resumable-upload.injaeryou.dev/web-frameworks/django/), [범용 ASGI](https://resumable-upload.injaeryou.dev/web-frameworks/asgi/)
 - 운영: [CLI](https://resumable-upload.injaeryou.dev/operations/cli/), [Metrics](https://resumable-upload.injaeryou.dev/operations/metrics/), [Distributed Locks](https://resumable-upload.injaeryou.dev/operations/locks/)
 

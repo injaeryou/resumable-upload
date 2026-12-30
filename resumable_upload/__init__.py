@@ -15,7 +15,12 @@ except PackageNotFoundError:  # not installed (e.g. running from a source tree)
 del _pkg_version, PackageNotFoundError
 
 from resumable_upload.client import TusClient, Uploader, UploadStats
-from resumable_upload.exceptions import TusCommunicationError, TusHookError, TusUploadFailed
+from resumable_upload.exceptions import (
+    TusCommunicationError,
+    TusHookError,
+    TusUploadCancelled,
+    TusUploadFailed,
+)
 from resumable_upload.fingerprint import CallableFingerprint, Fingerprint, PartialMD5Fingerprint
 from resumable_upload.server import TusHTTPRequestHandler, TusServer, TusServerCore
 from resumable_upload.storage import SQLiteStorage, Storage
@@ -56,6 +61,7 @@ __all__ = [
     "AzureBlobStorage",
     "TusCommunicationError",
     "TusUploadFailed",
+    "TusUploadCancelled",
     "Fingerprint",
     "PartialMD5Fingerprint",
     "CallableFingerprint",

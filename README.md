@@ -252,7 +252,7 @@ For detailed guides see the **[Advanced Usage section on the docs site](https://
 - Resume interrupted uploads (in-session and cross-session) — [Resume & Partial Uploads](https://resumable-upload.injaeryou.dev/advanced-usage/resume/)
 - Concatenation extension and `parallel_uploads=N` — [Concatenation & Parallel Uploads](https://resumable-upload.injaeryou.dev/advanced-usage/concatenation/)
 - Tracing and retry hooks — [Observability & Retry Gating](https://resumable-upload.injaeryou.dev/advanced-usage/observability/)
-- Low-level chunk control via `Uploader` + cancellation with `stop_event` — [Low-Level Uploader](https://resumable-upload.injaeryou.dev/advanced-usage/uploader/)
+- Low-level chunk control via `Uploader`; cancel any upload with `stop_event` (`TusUploadCancelled` carries the URL to resume) — [Low-Level Uploader](https://resumable-upload.injaeryou.dev/advanced-usage/uploader/)
 - Web framework integration: [Flask](https://resumable-upload.injaeryou.dev/web-frameworks/flask/), [FastAPI](https://resumable-upload.injaeryou.dev/web-frameworks/fastapi/), [Django](https://resumable-upload.injaeryou.dev/web-frameworks/django/), [generic ASGI](https://resumable-upload.injaeryou.dev/web-frameworks/asgi/)
 - Operations: [CLI](https://resumable-upload.injaeryou.dev/operations/cli/), [Metrics](https://resumable-upload.injaeryou.dev/operations/metrics/), [Distributed Locks](https://resumable-upload.injaeryou.dev/operations/locks/)
 
