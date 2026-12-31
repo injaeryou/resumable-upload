@@ -6,7 +6,7 @@ description: "Automatic chunk retry with exponential backoff, progress tracking 
 
 ## Automatic Retry
 
-`TusClient` retries failed requests automatically with exponential backoff, as tus-js-client does: every chunk `PATCH`, the `HEAD` that reads the offset (on start and after a `409`), the creation `POST` (also of each partial) and the final `POST` of a concatenation. `DELETE` and the info requests are not retried.
+`TusClient` retries failed requests automatically with exponential backoff, as tus-js-client does: every chunk `PATCH`, the `HEAD` that reads the offset (on start and after a `409`), the creation `POST` (also of each partial), the final `POST` of a concatenation and the `DELETE` of `delete_upload()` (a `404` there means already deleted). The info requests are not retried.
 
 ```python
 from resumable_upload import TusClient

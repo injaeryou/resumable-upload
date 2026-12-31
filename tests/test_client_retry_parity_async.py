@@ -271,3 +271,52 @@ async def test_async_upload_chunk_counts_409_across_calls(afaulty, tmp_path):
         with pytest.raises(TusUploadFailed) as ei:
             await up.upload_chunk()
     assert ei.value.status_code == 409
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("fault", [503, DROP])
+async def test_async_delete_is_retried(afaulty, fault):
+    transport, base, faults, log, storage = afaulty
+    async with _aclient(transport, base) as client:
+        url = await client._create_upload(5, {})
+        faults["DELETE"] = [fault]
+        await client.delete_upload(url)
+
+    assert _methods(log, "DELETE") == [fault, "real"]
+    assert storage.get_upload(_id(url)) is None
+
+
+@pytest.mark.anyio
+async def test_async_delete_404_is_success_and_not_retried(afaulty):
+    transport, base, faults, log, _ = afaulty
+    faults["DELETE"] = [404]
+    async with _aclient(transport, base) as client:
+        await client.delete_upload(f"{base}/00000000-0000-4000-8000-000000000000")
+
+    assert _methods(log, "DELETE") == [404]
+
+
+@pytest.mark.anyio
+async def test_async_delete_400_is_not_retried(afaulty):
+    transport, base, faults, log, _ = afaulty
+    async with _aclient(transport, base) as client:
+        url = await client._create_upload(5, {})
+        faults["DELETE"] = [400]
+        with pytest.raises(TusCommunicationError) as ei:
+            await client.delete_upload(url)
+
+    assert ei.value.status_code == 400
+    assert _methods(log, "DELETE") == [400]
+
+
+@pytest.mark.anyio
+async def test_async_delete_budget_runs_out(afaulty):
+    transport, base, faults, log, _ = afaulty
+    async with _aclient(transport, base, max_retries=3) as client:
+        url = await client._create_upload(5, {})
+        faults["DELETE"] = [503] * 4
+        with pytest.raises(TusCommunicationError) as ei:
+            await client.delete_upload(url)
+
+    assert ei.value.status_code == 503
+    assert _methods(log, "DELETE") == [503] * 4

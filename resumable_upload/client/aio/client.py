@@ -213,7 +213,7 @@ class AsyncTusClient:
     ) -> _T:
         """Run one request, retrying it with the chunk policy and backoff.
 
-        For the creation and final ``POST``: a network error, 5xx, 408, 423
+        For the creation and final ``POST`` and ``DELETE``: a network error, 5xx, 408, 423
         or 429 gets up to ``max_retries`` more attempts (``on_should_retry``
         replaces that policy); any other ``TusCommunicationError`` is raised.
         """
@@ -242,7 +242,6 @@ class AsyncTusClient:
         self,
         file_size: int,
         metadata: dict[str, str],
-        initial_data: bytes | None = None,
         extra_headers: dict[str, str] | None = None,
         defer_length: bool = False,
         stop_event: asyncio.Event | None = None,
@@ -266,16 +265,10 @@ class AsyncTusClient:
         if encoded_metadata:
             headers["Upload-Metadata"] = ",".join(encoded_metadata)
 
-        content = b""
-        if initial_data is not None:
-            content = initial_data
-            headers["Content-Type"] = "application/offset+octet-stream"
-            headers["Content-Length"] = str(len(initial_data))
-
         _protocol.maybe_add_request_id(headers, self.add_request_id)
 
         async def attempt() -> str | None:
-            resp = await self._request("POST", self.url, headers, content, stop_event)
+            resp = await self._request("POST", self.url, headers, stop_event=stop_event)
             if resp.status_code >= 400:
                 raise TusCommunicationError(
                     f"Failed to create upload: server returned {resp.status_code}",
@@ -450,6 +443,8 @@ class AsyncTusClient:
             self.on_upload_url_available(upload_url)
 
         if up is None:
+            if file_size == 0:
+                return upload_url  # complete once created, as with tus-js-client
             up = await _open(upload_url)
         try:
             await up.upload(progress_callback=progress_callback, stop_at=stop_at)
@@ -674,6 +669,8 @@ class AsyncTusClient:
     async def delete_upload(self, upload_url: str) -> None:
         """Delete an upload from the server. A 404 response is silently tolerated.
 
+        Network errors, 5xx, 408, 423 and 429 are retried like the creation ``POST``.
+
         Args:
             upload_url: URL of the upload to delete.
 
@@ -686,16 +683,19 @@ class AsyncTusClient:
             **self.headers,
         }
         _protocol.maybe_add_request_id(headers, self.add_request_id)
-        resp = await self._request("DELETE", upload_url, headers)
 
-        if resp.status_code == 404:
-            return  # Already deleted — tolerated per spec
-        if resp.status_code >= 400:
-            raise TusCommunicationError(
-                f"Failed to delete upload: server returned {resp.status_code}",
-                status_code=resp.status_code,
-                response_content=resp.content,
-            )
+        async def attempt() -> None:
+            resp = await self._request("DELETE", upload_url, headers)
+            if resp.status_code == 404:
+                return  # Already deleted — tolerated per spec
+            if resp.status_code >= 400:
+                raise TusCommunicationError(
+                    f"Failed to delete upload: server returned {resp.status_code}",
+                    status_code=resp.status_code,
+                    response_content=resp.content,
+                )
+
+        await self._retrying(attempt)
 
     @_managed
     async def create_deferred_upload(

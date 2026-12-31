@@ -19,7 +19,7 @@ from resumable_upload.exceptions import (
 
 | Exception | Raised when |
 |-----------|-------------|
-| `TusCommunicationError` | HTTP/network error during create, HEAD, DELETE, or server info requests (create and HEAD after their retries run out) |
+| `TusCommunicationError` | HTTP/network error during create, HEAD, DELETE, or server info requests (create, HEAD and DELETE after their retries run out) |
 | `TusUploadFailed` | Chunk upload fails after all retry attempts, the server keeps answering `409` (`status_code` 409), or `on_should_retry=False` on a chunk (a vetoed `HEAD` or `POST` raises its `TusCommunicationError`) |
 | `TusUploadCancelled` | The upload's `stop_event` was set. Subclass of `TusUploadFailed`; `upload_url` is the upload to resume (`None` if none was created yet, or for a parallel upload) |
 

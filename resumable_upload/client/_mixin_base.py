@@ -135,7 +135,7 @@ class _ClientAttrs:
     def _retrying(self, attempt: Callable[[], _T], stop_event: threading.Event | None = None) -> _T:
         """Run one request, retrying it with the chunk policy and backoff.
 
-        For the creation and final ``POST``: a network error, 5xx, 408, 423
+        For the creation and final ``POST`` and ``DELETE``: a network error, 5xx, 408, 423
         or 429 gets up to ``max_retries`` more attempts (``on_should_retry``
         replaces that policy); any other ``TusCommunicationError`` is raised.
         A set ``stop_event`` ends the wait with ``TusUploadCancelled``.
@@ -163,7 +163,6 @@ class _ClientAttrs:
         self,
         file_size: int,
         metadata: dict[str, str],
-        initial_data: bytes | None = None,
         extra_headers: dict[str, str] | None = None,
         defer_length: bool = False,
         stop_event: threading.Event | None = None,

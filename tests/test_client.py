@@ -64,6 +64,20 @@ class TestTusClient:
         url, _ = server
         return TusClient(url, chunk_size=1024)
 
+    def test_empty_file_is_done_after_the_creation_post(self, server, temp_dir):
+        """Like tus-js-client: a 0-byte upload is complete once created."""
+        url, storage = server
+        path = os.path.join(temp_dir, "empty.bin")
+        open(path, "wb").close()
+        requests = []
+
+        upload_url = TusClient(url, before_request=lambda m, u, h: requests.append(m)).upload_file(
+            path
+        )
+
+        assert requests == ["POST"]
+        assert storage.get_upload(upload_url.rsplit("/", 1)[-1])["completed"]
+
     def test_upload_file(self, client, test_file, server):
         """Test uploading a file."""
         url, storage = server

@@ -27,7 +27,7 @@ The old `resumable_upload.client.base` module path (deprecated since 0.0.6) has 
 | `url_storage` | URLStorage | `None` | Custom URL storage backend (auto-created as `FileURLStorage()` when `store_url=True` and unset) |
 | `fingerprinter` | Fingerprint | `None` | Custom fingerprint implementation (`Fingerprint`, `PartialMD5Fingerprint`, `CallableFingerprint`, or your own) |
 | `headers` | dict | `{}` | Custom headers added to all requests |
-| `max_retries` | int | `3` | Max retry attempts per request (0 = disabled) for each chunk `PATCH`, the offset `HEAD`, and the creation and final `POST`; network errors, `5xx`, `408`/`423`/`429` only — other `4xx` fail immediately |
+| `max_retries` | int | `3` | Max retry attempts per request (0 = disabled) for each chunk `PATCH`, the offset `HEAD`, the creation and final `POST`, and the `DELETE` of `delete_upload()`; network errors, `5xx`, `408`/`423`/`429` only — other `4xx` fail immediately |
 | `retry_delay` | float | `1.0` | Base delay between retries (exponential backoff, capped at 60s) |
 | `timeout` | float | `30.0` | Per-request socket timeout in seconds |
 | `before_request` | Callable | `None` | Observability hook: `(method, url, headers) -> None`, called before every HTTP request |
@@ -114,6 +114,8 @@ Create an upload without declaring its length up front (`Upload-Defer-Length` ex
 ```python
 client.delete_upload(upload_url: str) -> None
 ```
+
+Terminate an upload (`DELETE`). A `404` counts as already deleted; network errors, `5xx`, `408`, `423` and `429` are retried like the other requests. A URL stored with `store_url=True` is not removed here: the next `upload_file()` gets a `404` for it, forgets it and starts a new upload.
 
 #### `get_upload_info`
 
