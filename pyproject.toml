@@ -50,7 +50,7 @@ dev = [
     "anyio>=4.0",
     "httpx>=0.24",
     # Keep in step with the ruff-pre-commit rev in .pre-commit-config.yaml.
-    "ruff==0.17.7",
+    "ruff==0.17.8",
     "pre-commit>=3.0.0",
     "tox>=4.0.0",
     # Pinned: ty renames rules between releases and warns on old names, which fails
